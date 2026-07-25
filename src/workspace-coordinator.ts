@@ -36,6 +36,7 @@ export class WorkspaceCoordinator {
   private stopped = false;
   private readonly eventCleanups: Array<() => void> = [];
   private readonly detachedLeaves = new WeakSet<WorkspaceLeaf>();
+  private readonly deletedPaths = new Set<string>();
   private readonly openedPathByLeaf = new WeakMap<WorkspaceLeaf, string>();
   private readonly leafIds = new WeakMap<WorkspaceLeaf, string>();
   private nextLeafId = 1;
@@ -69,7 +70,9 @@ export class WorkspaceCoordinator {
       this.app.workspace.on("file-open", (file) => this.scheduleAttachForFile(file)),
     );
     this.registerWorkspaceEvent(
-      this.app.workspace.on("layout-change", () => this.scheduleAttach()),
+      this.app.workspace.on("layout-change", () => {
+        if (!this.isReusingLeaf) this.scheduleAttach();
+      }),
     );
     this.registerVaultEvent(
       this.app.vault.on("rename", (file, oldPath) => this.onRename(file, oldPath)),
@@ -93,10 +96,19 @@ export class WorkspaceCoordinator {
     }
 
     const path = this.getLeafPath(targetLeaf);
-    if (path && this.store.getData().settings.reuseOpenTabs) {
+    if (path && this.deletedPaths.has(path)) {
+      this.detachTracker();
+      return;
+    }
+    if (
+      path
+      && this.isSupportedLeaf(targetLeaf)
+      && this.store.getData().settings.reuseOpenTabs
+    ) {
       const reusableLeaf = this.findReusableLeaf(targetLeaf, path);
       if (reusableLeaf) {
-        this.reuseLeaf(targetLeaf, reusableLeaf, path, generation);
+        const context = this.getOpenContext(targetLeaf);
+        this.reuseLeaf(targetLeaf, reusableLeaf, path, generation, context);
         return;
       }
     }
@@ -108,16 +120,19 @@ export class WorkspaceCoordinator {
   captureCurrent(immediate: boolean): void {
     const tracker = this.tracker;
     if (!tracker) return;
-    this.store.savePosition(tracker.file.path, tracker.read());
+    const path = this.getLeafPath(tracker.leaf) ?? tracker.file.path;
+    if (this.deletedPaths.has(path) || this.deletedPaths.has(tracker.file.path)) return;
+    this.store.savePosition(path, tracker.read());
     if (immediate) this.flushStore();
   }
 
   resetCurrentProgress(): void {
     const tracker = this.tracker;
     if (!tracker) return;
+    const path = this.getLeafPath(tracker.leaf) ?? tracker.file.path;
+    if (this.deletedPaths.has(path)) return;
     tracker.scrollTop();
-    this.store.resetPosition(tracker.file.path);
-    tracker.markBookmark(this.store.getBookmark(tracker.file.path));
+    this.store.resetPosition(path);
     this.options.onTrackerUpdate?.(tracker);
     this.flushStore();
   }
@@ -146,7 +161,12 @@ export class WorkspaceCoordinator {
     attempt: number,
     consumeOpen: boolean,
   ): void {
-    if (this.stopped || generation !== this.attachGeneration || this.detachedLeaves.has(leaf)) {
+    if (
+      this.stopped
+      || generation !== this.attachGeneration
+      || this.detachedLeaves.has(leaf)
+      || !this.isLeafInWorkspace(leaf)
+    ) {
       return;
     }
 
@@ -164,9 +184,10 @@ export class WorkspaceCoordinator {
     }
 
     const path = tracker.file.path;
+    if (this.deletedPaths.has(path)) return;
     const isNewOpen = consumeOpen && this.openedPathByLeaf.get(leaf) !== path;
     if (isNewOpen) {
-      const decision = this.getRestoreDecision(leaf, path);
+      const decision = this.getRestoreDecision(path, this.getOpenContext(leaf));
       this.applyRestoreDecision(tracker, decision);
       this.openedPathByLeaf.set(leaf, path);
     } else if (!consumeOpen) {
@@ -175,16 +196,18 @@ export class WorkspaceCoordinator {
 
     this.tracker = tracker;
     tracker.scrollEl.addEventListener("scroll", this.onScrollBound, { passive: true });
-    tracker.markBookmark(this.store.getBookmark(path));
     this.options.onTrackerChange?.(tracker);
     this.options.onTrackerUpdate?.(tracker);
   }
 
-  private getRestoreDecision(leaf: WorkspaceLeaf, path: string): RestoreDecision {
-    const context: OpenContext = {
+  private getOpenContext(leaf: WorkspaceLeaf): OpenContext {
+    return {
       state: leaf.getViewState().state,
       eState: leaf.getEphemeralState() as Record<string, unknown>,
     };
+  }
+
+  private getRestoreDecision(path: string, context: OpenContext): RestoreDecision {
     return this.store.consumeOpen(path, detectDeepLink(context));
   }
 
@@ -204,22 +227,79 @@ export class WorkspaceCoordinator {
     reusableLeaf: WorkspaceLeaf,
     path: string,
     generation: number,
+    context: OpenContext,
   ): void {
+    if (detectDeepLink(context)) {
+      void this.reuseLeafWithDeepLink(
+        duplicateLeaf,
+        reusableLeaf,
+        path,
+        generation,
+        context,
+      );
+      return;
+    }
+
     this.isReusingLeaf = true;
     try {
       this.app.workspace.setActiveLeaf(reusableLeaf, { focus: true });
-      if (
-        duplicateLeaf !== reusableLeaf
-        && !this.detachedLeaves.has(duplicateLeaf)
-        && this.getLeafPath(duplicateLeaf) === path
-      ) {
-        this.detachedLeaves.add(duplicateLeaf);
-        duplicateLeaf.detach();
-      }
+      this.tryDetachDuplicate(duplicateLeaf, reusableLeaf, path);
     } finally {
       this.isReusingLeaf = false;
     }
 
+    this.attachReusableLeaf(reusableLeaf, path, generation);
+  }
+
+  private async reuseLeafWithDeepLink(
+    duplicateLeaf: WorkspaceLeaf,
+    reusableLeaf: WorkspaceLeaf,
+    path: string,
+    generation: number,
+    context: OpenContext,
+  ): Promise<void> {
+    this.isReusingLeaf = true;
+    try {
+      try {
+        this.app.workspace.setActiveLeaf(reusableLeaf, { focus: true });
+        await reusableLeaf.setViewState(duplicateLeaf.getViewState(), context.eState);
+      } catch (error) {
+        console.error("阅读目标转移失败", error);
+        if (
+          !this.stopped
+          && generation === this.attachGeneration
+          && this.isLeafInWorkspace(duplicateLeaf)
+        ) {
+          this.app.workspace.setActiveLeaf(duplicateLeaf, { focus: true });
+          this.detachTracker();
+          this.tryAttach(duplicateLeaf, generation, 0, true);
+        }
+        return;
+      }
+
+      if (this.stopped || generation !== this.attachGeneration) return;
+      if (!this.isLeafInWorkspace(reusableLeaf)) {
+        if (this.isLeafInWorkspace(duplicateLeaf)) {
+          this.app.workspace.setActiveLeaf(duplicateLeaf, { focus: true });
+          this.detachTracker();
+          this.tryAttach(duplicateLeaf, generation, 0, true);
+        }
+        return;
+      }
+      this.store.consumeOpen(path, true);
+      this.tryDetachDuplicate(duplicateLeaf, reusableLeaf, path);
+      this.detachTracker();
+      this.tryAttach(reusableLeaf, generation, 0, false);
+    } finally {
+      this.isReusingLeaf = false;
+    }
+  }
+
+  private attachReusableLeaf(
+    reusableLeaf: WorkspaceLeaf,
+    path: string,
+    generation: number,
+  ): void {
     if (this.tracker?.leaf === reusableLeaf && this.tracker.file.path === path) {
       this.options.onTrackerChange?.(this.tracker);
       this.options.onTrackerUpdate?.(this.tracker);
@@ -230,10 +310,34 @@ export class WorkspaceCoordinator {
     this.tryAttach(reusableLeaf, generation, 0, false);
   }
 
+  private tryDetachDuplicate(
+    duplicateLeaf: WorkspaceLeaf,
+    reusableLeaf: WorkspaceLeaf,
+    path: string,
+  ): boolean {
+    if (
+      duplicateLeaf === reusableLeaf
+      || this.detachedLeaves.has(duplicateLeaf)
+      || !this.isLeafInWorkspace(duplicateLeaf)
+      || this.getLeafPath(duplicateLeaf) !== path
+    ) {
+      return false;
+    }
+    try {
+      duplicateLeaf.detach();
+      this.detachedLeaves.add(duplicateLeaf);
+      return true;
+    } catch (error) {
+      console.error("重复标签页关闭失败", error);
+      return false;
+    }
+  }
+
   private findReusableLeaf(currentLeaf: WorkspaceLeaf, path: string): WorkspaceLeaf | null {
     const candidates = new Map<string, WorkspaceLeaf>();
     const policyCandidates: LeafCandidate[] = [];
     this.app.workspace.iterateRootLeaves((leaf) => {
+      if (!this.isSupportedLeaf(leaf)) return;
       const id = this.getLeafId(leaf);
       candidates.set(id, leaf);
       policyCandidates.push({
@@ -260,6 +364,8 @@ export class WorkspaceCoordinator {
   }
 
   private scheduleAttachForFile(file: TFile | null): void {
+    if (this.isReusingLeaf) return;
+    if (file) this.deletedPaths.delete(file.path);
     const leaf = this.app.workspace.getMostRecentLeaf();
     if (!leaf) {
       this.scheduleAttach(null);
@@ -271,8 +377,9 @@ export class WorkspaceCoordinator {
   private onScroll(): void {
     const tracker = this.tracker;
     if (!tracker) return;
+    const path = this.getLeafPath(tracker.leaf) ?? tracker.file.path;
+    if (this.deletedPaths.has(path)) return;
     this.captureCurrent(false);
-    tracker.markBookmark(this.store.getBookmark(tracker.file.path));
     this.options.onTrackerUpdate?.(tracker);
   }
 
@@ -300,12 +407,45 @@ export class WorkspaceCoordinator {
 
   private onRename(file: TAbstractFile, oldPath: string): void {
     this.store.renamePath(oldPath, file.path);
+    this.deletedPaths.add(oldPath);
+    this.deletedPaths.delete(file.path);
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      if (
+        this.openedPathByLeaf.get(leaf) === oldPath
+        || this.getLeafPath(leaf) === file.path
+      ) {
+        this.openedPathByLeaf.set(leaf, file.path);
+      }
+    });
     this.flushStore();
   }
 
   private onDelete(file: TAbstractFile): void {
+    this.deletedPaths.add(file.path);
     this.store.deletePath(file.path);
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      if (
+        this.openedPathByLeaf.get(leaf) === file.path
+        || this.getLeafPath(leaf) === file.path
+      ) {
+        this.openedPathByLeaf.delete(leaf);
+      }
+    });
+    this.attachGeneration += 1;
+    this.cancelRetry();
+    const trackerPath = this.tracker
+      ? this.getLeafPath(this.tracker.leaf) ?? this.tracker.file.path
+      : null;
+    if (trackerPath === file.path) this.detachTracker();
     this.flushStore();
+  }
+
+  private isLeafInWorkspace(target: WorkspaceLeaf): boolean {
+    let found = false;
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      if (leaf === target) found = true;
+    });
+    return found;
   }
 
   private registerWorkspaceEvent(ref: EventRef): void {
