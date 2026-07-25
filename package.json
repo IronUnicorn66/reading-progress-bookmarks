@@ -1,0 +1,21 @@
+{
+  "name": "reading-progress-bookmarks",
+  "version": "0.1.0",
+  "description": "Track Markdown and PDF reading progress and bookmarks in Obsidian.",
+  "type": "module",
+  "main": "main.js",
+  "scripts": {
+    "build": "node esbuild.config.mjs production",
+    "dev": "node esbuild.config.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.17",
+    "builtin-modules": "^5.0.0",
+    "esbuild": "^0.28.1",
+    "obsidian": "^1.13.1",
+    "typescript": "^5.8.3",
+    "vitest": "^4.1.10"
+  }
+}
