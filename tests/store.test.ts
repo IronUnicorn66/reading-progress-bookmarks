@@ -86,6 +86,29 @@ describe("ReadingStateStore", () => {
     expect(backend.saveData).not.toHaveBeenCalled();
   });
 
+  it("updates settings through the store and persists them", async () => {
+    const backend = {
+      loadData: vi.fn().mockResolvedValue(null),
+      saveData: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = await ReadingStateStore.load(backend, 1500);
+
+    store.updateSettings({ autoResume: false, reuseOpenTabs: false });
+    await store.flush();
+
+    expect(store.getData().settings).toMatchObject({
+      autoResume: false,
+      reuseOpenTabs: false,
+      completionThreshold: 0.98,
+    });
+    expect(backend.saveData).toHaveBeenCalledWith(expect.objectContaining({
+      settings: expect.objectContaining({
+        autoResume: false,
+        reuseOpenTabs: false,
+      }),
+    }));
+  });
+
   it("updates the reading position when saving a bookmark", async () => {
     vi.spyOn(Date, "now").mockReturnValue(20);
     const backend = {

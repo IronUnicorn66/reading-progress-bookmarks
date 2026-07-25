@@ -7,6 +7,7 @@ import {
   ReadingBookmark,
   ReadingPosition,
   ReadingProgressData,
+  PluginSettings,
   recordPosition,
   removePath,
   resetPosition as resetStoredPosition,
@@ -49,6 +50,12 @@ export class ReadingStateStore {
 
   getBookmark(path: string): ReadingBookmark | undefined {
     return this.data.bookmarks[path];
+  }
+
+  updateSettings(settings: Pick<PluginSettings, "autoResume" | "reuseOpenTabs">): void {
+    this.data.settings.autoResume = settings.autoResume;
+    this.data.settings.reuseOpenTabs = settings.reuseOpenTabs;
+    this.scheduleSave();
   }
 
   savePosition(path: string, position: ReadingPosition): void {

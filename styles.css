@@ -21,3 +21,7 @@
   outline: 2px solid var(--color-yellow);
   outline-offset: 2px;
 }
+
+.reading-progress-status.is-hidden {
+  display: none;
+}
