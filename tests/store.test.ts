@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ReadingStateStore } from "../src/store";
+import { ReadingStateStore, type DataBackend } from "../src/store";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -17,6 +17,31 @@ function positionAt(progress: number) {
     updatedAt: 10,
     fileMtime: 9,
   };
+}
+
+function createDelayedBackend() {
+  const pending: Array<{ data: ReturnType<typeof positionAt>; resolve(): void }> = [];
+  let persisted: ReturnType<typeof positionAt> | null = null;
+  const backend: DataBackend = {
+    loadData: vi.fn().mockResolvedValue(null),
+    saveData: vi.fn((data) => new Promise<void>((resolve) => {
+      const position = structuredClone(data.positions["a.md"]);
+      if (!position) throw new Error("expected a saved position");
+      pending.push({
+        data: position,
+        resolve: () => {
+          persisted = position;
+          resolve();
+        },
+      });
+    })),
+  };
+  return { backend, pending, getPersisted: () => persisted };
+}
+
+async function settlePromises(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
 }
 
 describe("ReadingStateStore", () => {
@@ -146,5 +171,47 @@ describe("ReadingStateStore", () => {
     await store.destroy();
 
     expect(backend.saveData).toHaveBeenCalledTimes(1);
+  });
+
+  it("serializes a flush after a save in progress", async () => {
+    vi.useFakeTimers();
+    const delayed = createDelayedBackend();
+    const store = await ReadingStateStore.load(delayed.backend, 1500);
+    store.savePosition("a.md", positionAt(0.1));
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(delayed.pending).toHaveLength(1);
+
+    store.savePosition("a.md", positionAt(0.2));
+    const flushPromise = store.flush();
+    expect(delayed.pending).toHaveLength(1);
+
+    delayed.pending[0]?.resolve();
+    await settlePromises();
+    expect(delayed.pending).toHaveLength(2);
+    delayed.pending[1]?.resolve();
+    await flushPromise;
+
+    expect(delayed.getPersisted()?.progress).toBe(0.2);
+  });
+
+  it("serializes destroy after a save in progress", async () => {
+    vi.useFakeTimers();
+    const delayed = createDelayedBackend();
+    const store = await ReadingStateStore.load(delayed.backend, 1500);
+    store.savePosition("a.md", positionAt(0.1));
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(delayed.pending).toHaveLength(1);
+
+    store.savePosition("a.md", positionAt(0.2));
+    const destroyPromise = store.destroy();
+    expect(delayed.pending).toHaveLength(1);
+
+    delayed.pending[0]?.resolve();
+    await settlePromises();
+    expect(delayed.pending).toHaveLength(2);
+    delayed.pending[1]?.resolve();
+    await destroyPromise;
+
+    expect(delayed.getPersisted()?.progress).toBe(0.2);
   });
 });

@@ -19,6 +19,7 @@ export interface DataBackend {
 
 export class ReadingStateStore {
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private inFlightSave: Promise<void> | null = null;
   private dirty = false;
   private changeVersion = 0;
 
@@ -100,13 +101,22 @@ export class ReadingStateStore {
     this.cancelTimer();
     if (!this.dirty || this.readOnly) return;
 
+    if (this.inFlightSave) {
+      await this.inFlightSave;
+      return this.flush();
+    }
+
     const savedChangeVersion = this.changeVersion;
+    const save = this.backend.saveData(this.data);
+    this.inFlightSave = save;
     try {
-      await this.backend.saveData(this.data);
+      await save;
       if (this.changeVersion === savedChangeVersion) this.dirty = false;
     } catch (error) {
       this.dirty = true;
       throw error;
+    } finally {
+      if (this.inFlightSave === save) this.inFlightSave = null;
     }
   }
 
