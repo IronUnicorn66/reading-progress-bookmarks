@@ -1,6 +1,25 @@
 import { describe, expect, it } from "vitest";
 
-import { calculateProgress, movePath, normalizeData } from "../src/model";
+import {
+  calculateProgress,
+  consumeOpenAction,
+  movePath,
+  normalizeData,
+  recordPosition,
+  resetPosition,
+} from "../src/model";
+
+function markdownPosition(progress: number) {
+  return {
+    kind: "markdown" as const,
+    progress,
+    scrollTop: progress * 1000,
+    line: Math.round(progress * 100),
+    totalLines: 100,
+    updatedAt: 10,
+    fileMtime: 9,
+  };
+}
 
 describe("calculateProgress", () => {
   it("calculates progress from the scrollable distance", () => {
@@ -16,7 +35,7 @@ describe("calculateProgress", () => {
 
 describe("normalizeData", () => {
   it("drops invalid entries while preserving valid positions", () => {
-    const data = normalizeData({
+    const result = normalizeData({
       autoResume: false,
       positions: {
         "valid.md": {
@@ -32,10 +51,32 @@ describe("normalizeData", () => {
       bookmarks: null,
     });
 
-    expect(data.autoResume).toBe(false);
-    expect(data.positions["valid.md"]?.line).toBe(20);
-    expect(data.positions["invalid.md"]).toBeUndefined();
-    expect(data.bookmarks).toEqual({});
+    expect(result.data.settings.autoResume).toBe(false);
+    expect(result.data.positions["valid.md"]?.line).toBe(20);
+    expect(result.data.positions["invalid.md"]).toBeUndefined();
+    expect(result.data.bookmarks).toEqual({});
+  });
+
+  it("migrates version 1 data to version 2 defaults", () => {
+    const result = normalizeData({
+      version: 1,
+      autoResume: false,
+      positions: {},
+      bookmarks: {},
+    });
+
+    expect(result.readOnly).toBe(false);
+    expect(result.data.version).toBe(2);
+    expect(result.data.settings).toEqual({
+      autoResume: false,
+      reuseOpenTabs: true,
+      completionThreshold: 0.98,
+    });
+  });
+
+  it("loads a higher schema version in read-only mode", () => {
+    const result = normalizeData({ version: 99, settings: {}, positions: {}, bookmarks: {} });
+    expect(result.readOnly).toBe(true);
   });
 });
 
@@ -61,7 +102,7 @@ describe("movePath", () => {
           fileMtime: 9,
         },
       },
-    });
+    }).data;
 
     movePath(data, "old.md", "new.md");
 
@@ -69,5 +110,48 @@ describe("movePath", () => {
     expect(data.bookmarks["old.md"]).toBeUndefined();
     expect(data.positions["new.md"]).toBeDefined();
     expect(data.bookmarks["new.md"]).toBeDefined();
+  });
+});
+
+describe("reading position actions", () => {
+  it("restarts from top once after reaching the completion threshold", () => {
+    const data = normalizeData(null).data;
+    recordPosition(
+      data,
+      "long.md",
+      markdownPosition(0.98),
+      data.settings.completionThreshold,
+    );
+
+    expect(consumeOpenAction(data, "long.md", {
+      deepLink: false,
+      autoResume: true,
+    })).toEqual({ type: "top" });
+    expect(data.positions["long.md"]?.restartFromTopOnNextOpen).toBe(false);
+  });
+
+  it("lets a deep link win and consumes the restart marker", () => {
+    const data = normalizeData(null).data;
+    recordPosition(data, "long.md", markdownPosition(1), 0.98);
+
+    expect(consumeOpenAction(data, "long.md", {
+      deepLink: true,
+      autoResume: true,
+    })).toEqual({ type: "none" });
+    expect(data.positions["long.md"]?.restartFromTopOnNextOpen).toBe(false);
+  });
+
+  it("resets progress without deleting the quick bookmark", () => {
+    const data = normalizeData(null).data;
+    recordPosition(data, "long.md", markdownPosition(0.5), 0.98);
+    data.bookmarks["long.md"] = {
+      ...markdownPosition(0.4),
+      createdAt: 10,
+    };
+
+    resetPosition(data, "long.md");
+
+    expect(data.positions["long.md"]).toBeUndefined();
+    expect(data.bookmarks["long.md"]).toBeDefined();
   });
 });

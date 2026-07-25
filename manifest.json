@@ -5,5 +5,5 @@
   "minAppVersion": "1.5.0",
   "description": "Shows reading progress and resumes Markdown or PDF files from saved positions.",
   "author": "psh",
-  "isDesktopOnly": false
+  "isDesktopOnly": true
 }

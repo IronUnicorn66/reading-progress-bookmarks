@@ -13,9 +13,11 @@ import {
   DEFAULT_DATA,
   movePath,
   normalizeData,
+  recordPosition,
   ReadingBookmark,
   ReadingProgressData,
   ReadingPosition,
+  removePath,
 } from "./model";
 import { createTrackedView, TrackedView } from "./tracker";
 
@@ -26,6 +28,7 @@ const RESTORE_SETTLE_MS = 350;
 
 export default class ReadingProgressPlugin extends Plugin {
   private data: ReadingProgressData = structuredClone(DEFAULT_DATA);
+  private readOnly = false;
   private statusEl: HTMLElement | null = null;
   private tracker: TrackedView | null = null;
   private attachGeneration = 0;
@@ -35,7 +38,9 @@ export default class ReadingProgressPlugin extends Plugin {
   private onScrollBound = (): void => this.onScroll();
 
   async onload(): Promise<void> {
-    this.data = normalizeData(await this.loadData());
+    const normalized = normalizeData(await this.loadData());
+    this.data = normalized.data;
+    this.readOnly = normalized.readOnly;
     this.statusEl = this.addStatusBarItem();
     this.statusEl.addClass("reading-progress-status");
     this.statusEl.setText("阅读进度");
@@ -85,12 +90,12 @@ export default class ReadingProgressPlugin extends Plugin {
   }
 
   async setAutoResume(value: boolean): Promise<void> {
-    this.data.autoResume = value;
+    this.data.settings.autoResume = value;
     await this.queueSave(true);
   }
 
   getAutoResume(): boolean {
-    return this.data.autoResume;
+    return this.data.settings.autoResume;
   }
 
   private scheduleAttach(leaf?: WorkspaceLeaf | null): void {
@@ -140,7 +145,7 @@ export default class ReadingProgressPlugin extends Plugin {
   }
 
   private restoreSavedPosition(tracker: TrackedView): void {
-    if (!this.data.autoResume) return;
+    if (!this.data.settings.autoResume) return;
     const position = this.data.positions[tracker.file.path];
     if (!position || position.kind !== tracker.kind) return;
 
@@ -162,7 +167,12 @@ export default class ReadingProgressPlugin extends Plugin {
   private captureCurrent(saveImmediately = false): void {
     const tracker = this.tracker;
     if (!tracker || this.restoring) return;
-    this.data.positions[tracker.file.path] = tracker.read();
+    recordPosition(
+      this.data,
+      tracker.file.path,
+      tracker.read(),
+      this.data.settings.completionThreshold,
+    );
     void this.queueSave(saveImmediately);
   }
 
@@ -171,7 +181,12 @@ export default class ReadingProgressPlugin extends Plugin {
     if (!tracker) return;
     const position = tracker.read();
     const bookmark: ReadingBookmark = { ...position, createdAt: Date.now() };
-    this.data.positions[tracker.file.path] = position;
+    recordPosition(
+      this.data,
+      tracker.file.path,
+      position,
+      this.data.settings.completionThreshold,
+    );
     this.data.bookmarks[tracker.file.path] = bookmark;
     tracker.markBookmark(bookmark);
     this.refreshStatusAndMark();
@@ -297,12 +312,12 @@ export default class ReadingProgressPlugin extends Plugin {
   }
 
   private onDelete(file: TAbstractFile): void {
-    delete this.data.positions[file.path];
-    delete this.data.bookmarks[file.path];
+    removePath(this.data, file.path);
     void this.queueSave(true);
   }
 
   private async queueSave(immediate = false): Promise<void> {
+    if (this.readOnly) return;
     if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
     this.saveTimer = null;
     if (immediate) {
@@ -316,6 +331,7 @@ export default class ReadingProgressPlugin extends Plugin {
   }
 
   private async flushSave(): Promise<void> {
+    if (this.readOnly) return;
     if (this.saveTimer !== null) {
       window.clearTimeout(this.saveTimer);
       this.saveTimer = null;

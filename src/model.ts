@@ -1,11 +1,19 @@
 export type DocumentKind = "markdown" | "pdf";
 
+export interface PluginSettings {
+  autoResume: boolean;
+  reuseOpenTabs: boolean;
+  completionThreshold: number;
+}
+
 export interface ReadingPosition {
   kind: DocumentKind;
   progress: number;
   scrollTop: number;
   updatedAt: number;
   fileMtime: number;
+  restartFromTopOnNextOpen?: boolean;
+  mode?: "preview" | "source";
   line?: number;
   totalLines?: number;
   page?: number;
@@ -18,15 +26,29 @@ export interface ReadingBookmark extends ReadingPosition {
 }
 
 export interface ReadingProgressData {
-  version: 1;
-  autoResume: boolean;
+  version: 2;
+  settings: PluginSettings;
   positions: Record<string, ReadingPosition>;
   bookmarks: Record<string, ReadingBookmark>;
 }
 
+export interface NormalizedData {
+  data: ReadingProgressData;
+  readOnly: boolean;
+}
+
+export type OpenAction =
+  | { type: "none" }
+  | { type: "top" }
+  | { type: "restore"; position: ReadingPosition };
+
 export const DEFAULT_DATA: ReadingProgressData = {
-  version: 1,
-  autoResume: true,
+  version: 2,
+  settings: {
+    autoResume: true,
+    reuseOpenTabs: true,
+    completionThreshold: 0.98,
+  },
   positions: {},
   bookmarks: {},
 };
@@ -45,15 +67,54 @@ export function calculateProgress(
   return clamp(scrollTop / available, 0, 1);
 }
 
-export function normalizeData(value: unknown): ReadingProgressData {
-  if (!isRecord(value)) return structuredClone(DEFAULT_DATA);
+export function normalizeData(value: unknown): NormalizedData {
+  if (!isRecord(value)) return { data: structuredClone(DEFAULT_DATA), readOnly: false };
 
+  const version = readNumber(value.version, 1);
+  const settings = readSettings(value, version);
   return {
-    version: 1,
-    autoResume: value.autoResume !== false,
-    positions: readPositionRecord(value.positions),
-    bookmarks: readBookmarkRecord(value.bookmarks),
+    data: {
+      version: 2,
+      settings,
+      positions: readPositionRecord(value.positions),
+      bookmarks: readBookmarkRecord(value.bookmarks),
+    },
+    readOnly: version > 2,
   };
+}
+
+export function recordPosition(
+  data: ReadingProgressData,
+  path: string,
+  position: ReadingPosition,
+  threshold: number,
+): void {
+  data.positions[path] = {
+    ...position,
+    restartFromTopOnNextOpen: position.progress >= threshold,
+  };
+}
+
+export function consumeOpenAction(
+  data: ReadingProgressData,
+  path: string,
+  options: { deepLink: boolean; autoResume: boolean },
+): OpenAction {
+  const position = data.positions[path];
+  if (!position) return { type: "none" };
+
+  if (options.deepLink) {
+    if (position.restartFromTopOnNextOpen) position.restartFromTopOnNextOpen = false;
+    return { type: "none" };
+  }
+
+  if (position.restartFromTopOnNextOpen) {
+    position.restartFromTopOnNextOpen = false;
+    return { type: "top" };
+  }
+
+  if (options.autoResume) return { type: "restore", position };
+  return { type: "none" };
 }
 
 export function movePath(data: ReadingProgressData, oldPath: string, newPath: string): void {
@@ -68,6 +129,34 @@ export function movePath(data: ReadingProgressData, oldPath: string, newPath: st
     data.bookmarks[newPath] = bookmark;
     delete data.bookmarks[oldPath];
   }
+}
+
+export function resetPosition(data: ReadingProgressData, path: string): void {
+  delete data.positions[path];
+}
+
+export function removePath(data: ReadingProgressData, path: string): void {
+  resetPosition(data, path);
+  delete data.bookmarks[path];
+}
+
+function readSettings(value: Record<string, unknown>, version: number): PluginSettings {
+  const settings = isRecord(value.settings) ? value.settings : {};
+  const autoResume = version === 1
+    ? value.autoResume !== false
+    : settings.autoResume !== false;
+  return {
+    autoResume,
+    reuseOpenTabs: settings.reuseOpenTabs !== false,
+    completionThreshold: readThreshold(settings.completionThreshold),
+  };
+}
+
+function readThreshold(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_DATA.settings.completionThreshold;
+  }
+  return clamp(value, 0, 1);
 }
 
 function readPositionRecord(value: unknown): Record<string, ReadingPosition> {
@@ -109,6 +198,10 @@ function readPosition(value: unknown): ReadingPosition | null {
     fileMtime: readNumber(value.fileMtime, 0),
   };
 
+  if (typeof value.restartFromTopOnNextOpen === "boolean") {
+    position.restartFromTopOnNextOpen = value.restartFromTopOnNextOpen;
+  }
+  if (value.mode === "preview" || value.mode === "source") position.mode = value.mode;
   copyOptionalNumber(value, position, "line", 1);
   copyOptionalNumber(value, position, "totalLines", 1);
   copyOptionalNumber(value, position, "page", 1);
