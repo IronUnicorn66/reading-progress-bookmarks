@@ -153,8 +153,7 @@ export default class ReadingProgressPlugin extends Plugin {
     if (!position || position.kind !== tracker.kind) return;
 
     this.restoring = true;
-    const fileChanged = position.fileMtime !== tracker.file.stat.mtime;
-    tracker.restore(position, fileChanged);
+    tracker.restore(position);
     window.setTimeout(() => {
       this.restoring = false;
       this.refreshStatusAndMark();
@@ -203,7 +202,7 @@ export default class ReadingProgressPlugin extends Plugin {
       new Notice("当前文件还没有书签");
       return;
     }
-    tracker.restore(bookmark, true);
+    tracker.restore(bookmark);
     tracker.markBookmark(bookmark);
     new Notice(this.describeBookmark("已跳转到书签", bookmark));
   }
