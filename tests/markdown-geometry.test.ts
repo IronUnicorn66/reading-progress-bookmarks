@@ -63,6 +63,66 @@ describe("Markdown 几何计算", () => {
     }, 20, 99)).toEqual({ type: "line", line: 99 });
   });
 
+  it("uses preview pixels for progress and mode scroll for source line fallback", () => {
+    const scrollEl = {
+      scrollTop: 4_000,
+      clientHeight: 1_000,
+      scrollHeight: 10_000,
+      getBoundingClientRect: () => ({ top: 0 }),
+      querySelectorAll: () => [],
+    };
+    const view = {
+      containerEl: { querySelector: () => scrollEl },
+      currentMode: { getScroll: () => 400.5, applyScroll: vi.fn() },
+      editor: { lineCount: () => 1_000, lastLine: () => 999, scrollIntoView: vi.fn() },
+      getMode: () => "preview" as const,
+    };
+    const file = { stat: { mtime: 20 } };
+    const tracker = createMarkdownTracker({} as never, view as never, file as never);
+
+    expect(tracker?.read()).toMatchObject({
+      progress: 4_000 / 9_000,
+      scrollTop: 400.5,
+      line: 401,
+    });
+  });
+
+  it("uses preview renderer sections when scroll events precede mode scroll updates", () => {
+    const visible = createPreviewBlock(773, undefined);
+    const scrollEl = {
+      scrollTop: 4_000,
+      clientHeight: 1_000,
+      scrollHeight: 10_000,
+      getBoundingClientRect: () => ({ top: 0 }),
+      querySelectorAll: () => [],
+    };
+    const view = {
+      containerEl: { querySelector: () => scrollEl, querySelectorAll: () => [] },
+      currentMode: {
+        getScroll: () => 0,
+        applyScroll: vi.fn(),
+        renderer: { sections: [{ start: { line: 773 }, el: visible }] },
+      },
+      editor: { lineCount: () => 1_000, lastLine: () => 999, scrollIntoView: vi.fn() },
+      getMode: () => "preview" as const,
+    };
+    const file = { stat: { mtime: 20 } };
+    const tracker = createMarkdownTracker({} as never, view as never, file as never);
+
+    expect(tracker?.read().line).toBe(774);
+    tracker?.markBookmark({
+      kind: "markdown",
+      progress: 0.4,
+      scrollTop: 0,
+      line: 774,
+      totalLines: 1_000,
+      updatedAt: 1,
+      fileMtime: 20,
+      createdAt: 2,
+    });
+    expect(visible.classList.add).toHaveBeenCalledWith("reading-bookmark-target");
+  });
+
   it("restores and marks only the current preview document block", () => {
     const embeddedPreview = {};
     const embedded = createPreviewBlock(4, embeddedPreview);

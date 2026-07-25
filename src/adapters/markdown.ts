@@ -21,6 +21,15 @@ interface EditorWithCodeMirror {
   cm?: CodeMirrorViewLike;
 }
 
+interface PreviewSectionLike {
+  start?: { line?: number };
+  el?: HTMLElement;
+}
+
+interface PreviewModeLike {
+  renderer?: { sections?: PreviewSectionLike[] };
+}
+
 export function createMarkdownTracker(
   leaf: WorkspaceLeaf,
   view: MarkdownView,
@@ -30,14 +39,14 @@ export function createMarkdownTracker(
   if (!scrollEl) return null;
 
   const read = (): ReadingPosition => {
-    const scrollTop = view.currentMode.getScroll();
-    const progress = calculateProgress(scrollTop, scrollEl.scrollHeight, scrollEl.clientHeight);
+    const modeScroll = view.currentMode.getScroll();
+    const progress = calculateProgress(scrollEl.scrollTop, scrollEl.scrollHeight, scrollEl.clientHeight);
     const totalLines = Math.max(1, view.editor.lineCount());
     return {
       kind: "markdown",
       progress,
-      scrollTop,
-      line: getMarkdownLine(view, scrollEl, progress, totalLines),
+      scrollTop: modeScroll,
+      line: getMarkdownLine(view, scrollEl, modeScroll, progress, totalLines),
       totalLines,
       updatedAt: Date.now(),
       fileMtime: file.stat.mtime,
@@ -66,22 +75,31 @@ function findMarkdownScroller(view: MarkdownView): HTMLElement | null {
 function getMarkdownLine(
   view: MarkdownView,
   scrollEl: HTMLElement,
+  modeScroll: number,
   progress: number,
   totalLines: number,
 ): number {
   const line = view.getMode() === "preview"
-    ? findVisiblePreviewLine(scrollEl)
+    ? findVisiblePreviewLine(view, scrollEl)
     : findVisibleEditorLine(view, scrollEl);
   if (line !== null) return clamp(line, 1, totalLines);
+  if (view.getMode() === "preview" && Number.isFinite(modeScroll)) {
+    return clamp(Math.floor(modeScroll) + 1, 1, totalLines);
+  }
   return Math.round(progress * (totalLines - 1)) + 1;
 }
 
-function findVisiblePreviewLine(scrollEl: HTMLElement): number | null {
-  const blocks = currentPreviewBlocks(scrollEl)
+function findVisiblePreviewLine(view: MarkdownView, scrollEl: HTMLElement): number | null {
+  const sections = currentPreviewSections(view);
+  const blocks = (sections.length > 0 ? sections : currentPreviewBlocks(scrollEl).map((element) => ({
+    line: Number.parseInt(element.dataset.line ?? "", 10),
+    element,
+  })))
     .map((element): VisibleBlock | null => {
-      const line = Number.parseInt(element.dataset.line ?? "", 10);
-      const rect = element.getBoundingClientRect();
-      return Number.isFinite(line) ? { line: line + 1, top: rect.top, bottom: rect.bottom } : null;
+      const rect = element.element.getBoundingClientRect();
+      return Number.isFinite(element.line)
+        ? { line: element.line + 1, top: rect.top, bottom: rect.bottom }
+        : null;
     })
     .filter((block): block is VisibleBlock => block !== null);
   return findVisibleLine(blocks, scrollEl.getBoundingClientRect().top);
@@ -132,11 +150,22 @@ function restoreMarkdownPosition(
     return;
   }
 
-  findPreviewBlock(scrollEl, target.line)?.scrollIntoView({ block: "center", behavior: "auto" });
+  findPreviewBlock(view, scrollEl, target.line)?.scrollIntoView({ block: "center", behavior: "auto" });
 }
 
-function findPreviewBlock(scrollEl: HTMLElement, oneBasedLine: number): HTMLElement | null {
+function findPreviewBlock(
+  view: MarkdownView,
+  scrollEl: HTMLElement,
+  oneBasedLine: number,
+): HTMLElement | null {
   const targetLine = oneBasedLine - 1;
+  const sections = currentPreviewSections(view);
+  if (sections.length > 0) {
+    return sections.reduce<(typeof sections)[number] | null>((nearest, section) => {
+      if (section.line > targetLine) return nearest;
+      return !nearest || section.line > nearest.line ? section : nearest;
+    }, null)?.element ?? null;
+  }
   const blocks = currentPreviewBlocks(scrollEl);
   const exact = blocks.find((block) => Number(block.dataset.line) === targetLine);
   if (exact) return exact;
@@ -147,6 +176,15 @@ function findPreviewBlock(scrollEl: HTMLElement, oneBasedLine: number): HTMLElem
     if (!nearest || Number(nearest.dataset.line) < line) return block;
     return nearest;
   }, null);
+}
+
+function currentPreviewSections(view: MarkdownView): Array<{ line: number; element: HTMLElement }> {
+  const sections = (view.currentMode as unknown as PreviewModeLike).renderer?.sections ?? [];
+  return sections.flatMap((section) => {
+    const line = section.start?.line;
+    if (!Number.isFinite(line) || !section.el) return [];
+    return [{ line: line as number, element: section.el }];
+  });
 }
 
 function currentPreviewBlocks(scrollEl: HTMLElement): HTMLElement[] {
@@ -164,7 +202,7 @@ function markMarkdownBookmark(
   if (!line) return;
 
   if (view.getMode() === "preview") {
-    findPreviewBlock(scrollEl, line)?.classList.add("reading-bookmark-target");
+    findPreviewBlock(view, scrollEl, line)?.classList.add("reading-bookmark-target");
     return;
   }
 
