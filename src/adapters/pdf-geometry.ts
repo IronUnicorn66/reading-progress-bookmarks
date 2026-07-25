@@ -24,7 +24,7 @@ export function findCurrentPdfPage(
   const validPages = pages.filter(isValidPageBox);
   if (validPages.length === 0 || !Number.isFinite(viewportTop)) return null;
 
-  const current = validPages.reduce((best, page) => {
+  const current = validPages.find((page) => coversViewportTop(page, viewportTop)) ?? validPages.reduce((best, page) => {
     const bestDistance = distanceToViewportTop(best, viewportTop);
     const distance = distanceToViewportTop(page, viewportTop);
     return distance < bestDistance ? page : best;
@@ -32,7 +32,7 @@ export function findCurrentPdfPage(
 
   return {
     page: current.page,
-    totalPages: validPages.length,
+    totalPages: Math.max(...validPages.map((page) => page.page)),
     pageOffset: clamp((viewportTop - current.top) / Math.max(1, current.height), 0, 1),
   };
 }
@@ -57,6 +57,10 @@ function isValidPageBox(page: PdfPageBox): boolean {
 }
 
 function distanceToViewportTop(page: PdfPageBox, viewportTop: number): number {
-  if (page.top <= viewportTop && page.bottom > viewportTop) return 0;
+  if (coversViewportTop(page, viewportTop)) return 0;
   return page.bottom <= viewportTop ? viewportTop - page.bottom : page.top - viewportTop;
+}
+
+function coversViewportTop(page: PdfPageBox, viewportTop: number): boolean {
+  return page.top <= viewportTop && page.bottom > viewportTop;
 }

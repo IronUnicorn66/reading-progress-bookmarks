@@ -14,7 +14,7 @@ const PDF_PAGE_SELECTOR = ".page[data-page-number]";
 export function createPdfTracker(leaf: WorkspaceLeaf, file: TFile): TrackedView | null {
   const root = leaf.view.containerEl;
   const scrollEl = root.querySelector<HTMLElement>(PDF_SCROLL_SELECTOR);
-  if (!scrollEl) return null;
+  if (!scrollEl || pdfPages(scrollEl).length === 0) return null;
 
   return {
     kind: "pdf",
@@ -86,8 +86,14 @@ interface PdfPageElement {
 
 function pdfPages(scrollEl: HTMLElement): PdfPageElement[] {
   return Array.from(scrollEl.querySelectorAll<HTMLElement>(PDF_PAGE_SELECTOR))
-    .map((element) => ({ element, page: Number(element.dataset.pageNumber) }))
-    .filter((page) => Number.isInteger(page.page) && page.page >= 1);
+    .map((element) => ({ element, page: readPdfPageNumber(element.dataset.pageNumber) }))
+    .filter((page): page is PdfPageElement => page.page !== null);
+}
+
+function readPdfPageNumber(value: string | undefined): number | null {
+  if (value === undefined || !/^[1-9]\d*$/.test(value)) return null;
+  const page = Number(value);
+  return Number.isSafeInteger(page) ? page : null;
 }
 
 function pdfPageBoxes(scrollEl: HTMLElement): PdfPageBox[] {
