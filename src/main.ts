@@ -12,23 +12,25 @@ import {
 import {
   DEFAULT_DATA,
   movePath,
-  normalizeData,
   recordPosition,
   ReadingBookmark,
   ReadingProgressData,
   ReadingPosition,
   removePath,
 } from "./model";
+import { ReadingStateStore } from "./store";
 import { createTrackedView, TrackedView } from "./tracker";
 
 const ATTACH_RETRIES = 30;
 const ATTACH_RETRY_DELAY_MS = 100;
 const SAVE_DELAY_MS = 500;
 const RESTORE_SETTLE_MS = 350;
+const STORE_DEBOUNCE_MS = 1500;
 
 export default class ReadingProgressPlugin extends Plugin {
   private data: ReadingProgressData = structuredClone(DEFAULT_DATA);
   private readOnly = false;
+  private store: ReadingStateStore | null = null;
   private statusEl: HTMLElement | null = null;
   private tracker: TrackedView | null = null;
   private attachGeneration = 0;
@@ -38,9 +40,9 @@ export default class ReadingProgressPlugin extends Plugin {
   private onScrollBound = (): void => this.onScroll();
 
   async onload(): Promise<void> {
-    const normalized = normalizeData(await this.loadData());
-    this.data = normalized.data;
-    this.readOnly = normalized.readOnly;
+    this.store = await ReadingStateStore.load(this, STORE_DEBOUNCE_MS);
+    this.data = this.store.getData();
+    this.readOnly = this.store.isReadOnly();
     this.statusEl = this.addStatusBarItem();
     this.statusEl.addClass("reading-progress-status");
     this.statusEl.setText("阅读进度");
@@ -87,6 +89,7 @@ export default class ReadingProgressPlugin extends Plugin {
     this.detachTracker();
     this.cancelRetry();
     await this.flushSave();
+    await this.store?.destroy();
   }
 
   async setAutoResume(value: boolean): Promise<void> {

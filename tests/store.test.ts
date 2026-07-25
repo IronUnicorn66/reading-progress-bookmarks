@@ -1,0 +1,150 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ReadingStateStore } from "../src/store";
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+function positionAt(progress: number) {
+  return {
+    kind: "markdown" as const,
+    progress,
+    scrollTop: progress * 1000,
+    line: Math.round(progress * 100),
+    totalLines: 100,
+    updatedAt: 10,
+    fileMtime: 9,
+  };
+}
+
+describe("ReadingStateStore", () => {
+  it("coalesces scroll updates into one save", async () => {
+    vi.useFakeTimers();
+    const backend = {
+      loadData: vi.fn().mockResolvedValue(null),
+      saveData: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = await ReadingStateStore.load(backend, 1500);
+
+    store.savePosition("a.md", positionAt(0.1));
+    store.savePosition("a.md", positionAt(0.2));
+    expect(backend.saveData).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(backend.saveData).toHaveBeenCalledTimes(1);
+    expect(store.getPosition("a.md")?.progress).toBe(0.2);
+  });
+
+  it("flushes immediately on demand", async () => {
+    const backend = {
+      loadData: vi.fn().mockResolvedValue(null),
+      saveData: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = await ReadingStateStore.load(backend, 1500);
+    store.savePosition("a.md", positionAt(0.4));
+    await store.flush();
+    expect(backend.saveData).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not overwrite a higher schema version", async () => {
+    const backend = {
+      loadData: vi.fn().mockResolvedValue({ version: 99, positions: {}, bookmarks: {} }),
+      saveData: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = await ReadingStateStore.load(backend, 1500);
+    store.savePosition("a.md", positionAt(0.4));
+    await store.flush();
+
+    expect(store.getPosition("a.md")?.progress).toBe(0.4);
+    expect(backend.saveData).not.toHaveBeenCalled();
+  });
+
+  it("updates the reading position when saving a bookmark", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(20);
+    const backend = {
+      loadData: vi.fn().mockResolvedValue(null),
+      saveData: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = await ReadingStateStore.load(backend, 1500);
+
+    store.setBookmark("a.md", positionAt(0.6));
+
+    expect(store.getPosition("a.md")?.progress).toBe(0.6);
+    expect(store.getBookmark("a.md")).toMatchObject({
+      progress: 0.6,
+      createdAt: 20,
+    });
+  });
+
+  it("persists a consumed completion marker", async () => {
+    const backend = {
+      loadData: vi.fn().mockResolvedValue({
+        version: 2,
+        settings: { autoResume: true },
+        positions: {
+          "a.md": { ...positionAt(1), restartFromTopOnNextOpen: true },
+        },
+        bookmarks: {},
+      }),
+      saveData: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = await ReadingStateStore.load(backend, 1500);
+
+    expect(store.consumeOpen("a.md", false)).toEqual({ type: "top" });
+    await store.flush();
+
+    expect(backend.saveData).toHaveBeenCalledWith(expect.objectContaining({
+      positions: expect.objectContaining({
+        "a.md": expect.objectContaining({ restartFromTopOnNextOpen: false }),
+      }),
+    }));
+  });
+
+  it("renames, resets, and deletes file state", async () => {
+    const backend = {
+      loadData: vi.fn().mockResolvedValue(null),
+      saveData: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = await ReadingStateStore.load(backend, 1500);
+    store.setBookmark("old.md", positionAt(0.5));
+
+    store.renamePath("old.md", "new.md");
+    store.resetPosition("new.md");
+    expect(store.getPosition("new.md")).toBeUndefined();
+    expect(store.getBookmark("new.md")).toBeDefined();
+
+    store.deletePath("new.md");
+    expect(store.getBookmark("new.md")).toBeUndefined();
+  });
+
+  it("keeps dirty state after a failed save so flush can retry", async () => {
+    const backend = {
+      loadData: vi.fn().mockResolvedValue(null),
+      saveData: vi.fn()
+        .mockRejectedValueOnce(new Error("save failed"))
+        .mockResolvedValueOnce(undefined),
+    };
+    const store = await ReadingStateStore.load(backend, 1500);
+    store.savePosition("a.md", positionAt(0.4));
+
+    await expect(store.flush()).rejects.toThrow("save failed");
+    await store.flush();
+
+    expect(backend.saveData).toHaveBeenCalledTimes(2);
+  });
+
+  it("flushes pending state when destroyed", async () => {
+    const backend = {
+      loadData: vi.fn().mockResolvedValue(null),
+      saveData: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = await ReadingStateStore.load(backend, 1500);
+    store.savePosition("a.md", positionAt(0.4));
+
+    await store.destroy();
+
+    expect(backend.saveData).toHaveBeenCalledTimes(1);
+  });
+});
