@@ -163,6 +163,93 @@ describe("WorkspaceCoordinator", () => {
     expect(store.consumeOpen).toHaveBeenLastCalledWith("a.md", true);
   });
 
+  it("keeps a third leaf active when a stale deep-link transfer resolves", async () => {
+    const oldLeaf = createLeaf("a.md");
+    const duplicateLeaf = createLeaf("a.md", "#Heading");
+    const thirdLeaf = createLeaf("third.md");
+    let confirmTransfer: (() => void) | undefined;
+    vi.mocked(oldLeaf.setViewState).mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        confirmTransfer = resolve;
+      }),
+    );
+    const oldTracker = createTracker(oldLeaf);
+    const duplicateTracker = createTracker(duplicateLeaf);
+    const thirdTracker = createTracker(thirdLeaf);
+    const app = createApp([oldLeaf]);
+    const store = createStore();
+    const factory = vi.fn((leaf: WorkspaceLeaf) => {
+      if (leaf === oldLeaf) return oldTracker.value;
+      if (leaf === duplicateLeaf) return duplicateTracker.value;
+      return thirdTracker.value;
+    });
+    const coordinator = new WorkspaceCoordinator(app.value, store.value, factory);
+    coordinator.start();
+    coordinator.scheduleAttach(oldLeaf);
+    app.addLeaf(duplicateLeaf);
+    coordinator.scheduleAttach(duplicateLeaf);
+    app.emitWorkspace("file-open", (duplicateLeaf.view as unknown as { file: TFile }).file);
+    queueMicrotask(() => app.emitWorkspace("layout-change"));
+    await Promise.resolve();
+    app.addLeaf(thirdLeaf);
+    app.activateLeaf(thirdLeaf);
+    const oldAttachCount = factory.mock.calls.filter(([leaf]) => leaf === oldLeaf).length;
+
+    confirmTransfer?.();
+    await settlePromises();
+
+    expect(app.getActiveLeaf()).toBe(thirdLeaf);
+    expect(coordinator.getCurrentTracker()?.leaf).toBe(thirdLeaf);
+    expect(duplicateLeaf.detach).not.toHaveBeenCalled();
+    expect(factory.mock.calls.filter(([leaf]) => leaf === oldLeaf)).toHaveLength(oldAttachCount);
+  });
+
+  it("keeps a third leaf active when a stale deep-link transfer rejects", async () => {
+    const oldLeaf = createLeaf("a.md");
+    const duplicateLeaf = createLeaf("a.md", "#Heading");
+    const thirdLeaf = createLeaf("third.md");
+    let rejectTransfer: ((error: Error) => void) | undefined;
+    vi.mocked(oldLeaf.setViewState).mockImplementationOnce(
+      () => new Promise<void>((_resolve, reject) => {
+        rejectTransfer = reject;
+      }),
+    );
+    const oldTracker = createTracker(oldLeaf);
+    const duplicateTracker = createTracker(duplicateLeaf);
+    const thirdTracker = createTracker(thirdLeaf);
+    const app = createApp([oldLeaf]);
+    const store = createStore();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const factory = vi.fn((leaf: WorkspaceLeaf) => {
+      if (leaf === oldLeaf) return oldTracker.value;
+      if (leaf === duplicateLeaf) return duplicateTracker.value;
+      return thirdTracker.value;
+    });
+    const coordinator = new WorkspaceCoordinator(app.value, store.value, factory);
+    coordinator.start();
+    coordinator.scheduleAttach(oldLeaf);
+    app.addLeaf(duplicateLeaf);
+    coordinator.scheduleAttach(duplicateLeaf);
+    queueMicrotask(() => {
+      app.emitWorkspace(
+        "file-open",
+        (duplicateLeaf.view as unknown as { file: TFile }).file,
+      );
+    });
+    await Promise.resolve();
+    app.addLeaf(thirdLeaf);
+    app.activateLeaf(thirdLeaf);
+    const oldAttachCount = factory.mock.calls.filter(([leaf]) => leaf === oldLeaf).length;
+
+    rejectTransfer?.(new Error("navigation failed"));
+    await settlePromises();
+
+    expect(app.getActiveLeaf()).toBe(thirdLeaf);
+    expect(coordinator.getCurrentTracker()?.leaf).toBe(thirdLeaf);
+    expect(duplicateLeaf.detach).not.toHaveBeenCalled();
+    expect(factory.mock.calls.filter(([leaf]) => leaf === oldLeaf)).toHaveLength(oldAttachCount);
+  });
+
   it("focuses an existing same-path leaf before safely detaching the duplicate", () => {
     const events: string[] = [];
     const oldLeaf = createLeaf("a.md", undefined, events, "old");
@@ -462,6 +549,7 @@ type EventHandler = (...args: unknown[]) => void;
 function createApp(leaves: WorkspaceLeaf[], events: string[] = []) {
   const workspaceHandlers = new Map<string, Set<EventHandler>>();
   const vaultHandlers = new Map<string, Set<EventHandler>>();
+  let activeLeaf = leaves.at(-1) ?? null;
   const offref = vi.fn((ref: { emitter: Map<string, Set<EventHandler>>; name: string; handler: EventHandler }) => {
     ref.emitter.get(ref.name)?.delete(ref.handler);
   });
@@ -476,6 +564,7 @@ function createApp(leaves: WorkspaceLeaf[], events: string[] = []) {
     return { emitter, name, handler };
   };
   const setActiveLeaf = vi.fn((leaf: WorkspaceLeaf) => {
+    activeLeaf = leaf;
     const index = leaves.indexOf(leaf);
     events.push(`activate:${index === 0 ? "old" : "new"}`);
     for (const handler of workspaceHandlers.get("active-leaf-change") ?? []) handler(leaf);
@@ -484,7 +573,7 @@ function createApp(leaves: WorkspaceLeaf[], events: string[] = []) {
     workspace: {
       on: (name: string, handler: EventHandler) => addHandler(workspaceHandlers, name, handler),
       offref,
-      getMostRecentLeaf: () => leaves.at(-1) ?? null,
+      getMostRecentLeaf: () => activeLeaf,
       iterateRootLeaves: (callback: (leaf: WorkspaceLeaf) => void) => leaves.forEach(callback),
       iterateAllLeaves: (callback: (leaf: WorkspaceLeaf) => void) => leaves.forEach(callback),
       setActiveLeaf,
@@ -500,10 +589,21 @@ function createApp(leaves: WorkspaceLeaf[], events: string[] = []) {
     offref,
     addLeaf(leaf: WorkspaceLeaf) {
       leaves.push(leaf);
+      activeLeaf = leaf;
     },
     removeLeaf(leaf: WorkspaceLeaf) {
       const index = leaves.indexOf(leaf);
       if (index >= 0) leaves.splice(index, 1);
+      if (activeLeaf === leaf) activeLeaf = leaves.at(-1) ?? null;
+    },
+    activateLeaf(leaf: WorkspaceLeaf) {
+      setActiveLeaf(leaf);
+    },
+    getActiveLeaf() {
+      return activeLeaf;
+    },
+    emitWorkspace(name: string, ...args: unknown[]) {
+      for (const handler of workspaceHandlers.get(name) ?? []) handler(...args);
     },
     emitVault(name: string, ...args: unknown[]) {
       for (const handler of vaultHandlers.get(name) ?? []) handler(...args);

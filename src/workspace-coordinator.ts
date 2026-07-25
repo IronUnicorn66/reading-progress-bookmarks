@@ -21,6 +21,12 @@ const ATTACH_RETRY_DELAY_MS = 100;
 
 type TrackerFactory = (leaf: WorkspaceLeaf) => TrackedView | null;
 
+interface PendingDeepLinkReuse {
+  token: number;
+  reusableLeaf: WorkspaceLeaf;
+  path: string;
+}
+
 export interface WorkspaceCoordinatorOptions {
   windowTarget?: EventTarget | null;
   onTrackerChange?: (tracker: TrackedView | null) => void;
@@ -31,7 +37,9 @@ export class WorkspaceCoordinator {
   private tracker: TrackedView | null = null;
   private attachGeneration = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
-  private isReusingLeaf = false;
+  private isHandlingSynchronousReuse = false;
+  private reuseOperationToken = 0;
+  private pendingDeepLinkReuse: PendingDeepLinkReuse | null = null;
   private started = false;
   private stopped = false;
   private readonly eventCleanups: Array<() => void> = [];
@@ -63,7 +71,9 @@ export class WorkspaceCoordinator {
 
     this.registerWorkspaceEvent(
       this.app.workspace.on("active-leaf-change", (leaf) => {
-        if (!this.isReusingLeaf) this.scheduleAttach(leaf);
+        if (this.isHandlingSynchronousReuse) return;
+        if (leaf && leaf === this.pendingDeepLinkReuse?.reusableLeaf) return;
+        this.scheduleAttach(leaf);
       }),
     );
     this.registerWorkspaceEvent(
@@ -71,7 +81,8 @@ export class WorkspaceCoordinator {
     );
     this.registerWorkspaceEvent(
       this.app.workspace.on("layout-change", () => {
-        if (!this.isReusingLeaf) this.scheduleAttach();
+        if (this.isHandlingSynchronousReuse || this.isExpectedReuseWorkspaceEvent()) return;
+        this.scheduleAttach();
       }),
     );
     this.registerVaultEvent(
@@ -86,6 +97,7 @@ export class WorkspaceCoordinator {
 
   scheduleAttach(leaf?: WorkspaceLeaf | null): void {
     if (this.stopped) return;
+    this.invalidateDeepLinkReuse();
     this.captureCurrent(true);
     this.cancelRetry();
     const generation = ++this.attachGeneration;
@@ -146,6 +158,7 @@ export class WorkspaceCoordinator {
     this.captureCurrent(false);
     this.stopped = true;
     this.started = false;
+    this.invalidateDeepLinkReuse();
     this.attachGeneration += 1;
     this.cancelRetry();
     this.detachTracker();
@@ -240,13 +253,10 @@ export class WorkspaceCoordinator {
       return;
     }
 
-    this.isReusingLeaf = true;
-    try {
+    this.runSynchronousReuse(() => {
       this.app.workspace.setActiveLeaf(reusableLeaf, { focus: true });
       this.tryDetachDuplicate(duplicateLeaf, reusableLeaf, path);
-    } finally {
-      this.isReusingLeaf = false;
-    }
+    });
 
     this.attachReusableLeaf(reusableLeaf, path, generation);
   }
@@ -258,40 +268,72 @@ export class WorkspaceCoordinator {
     generation: number,
     context: OpenContext,
   ): Promise<void> {
-    this.isReusingLeaf = true;
+    const token = ++this.reuseOperationToken;
+    this.pendingDeepLinkReuse = { token, reusableLeaf, path };
     try {
       try {
-        this.app.workspace.setActiveLeaf(reusableLeaf, { focus: true });
-        await reusableLeaf.setViewState(duplicateLeaf.getViewState(), context.eState);
+        const transfer = this.runSynchronousReuse(() => {
+          this.app.workspace.setActiveLeaf(reusableLeaf, { focus: true });
+          return reusableLeaf.setViewState(duplicateLeaf.getViewState(), context.eState);
+        });
+        await transfer;
       } catch (error) {
         console.error("阅读目标转移失败", error);
-        if (
-          !this.stopped
-          && generation === this.attachGeneration
-          && this.isLeafInWorkspace(duplicateLeaf)
-        ) {
-          this.app.workspace.setActiveLeaf(duplicateLeaf, { focus: true });
-          this.detachTracker();
-          this.tryAttach(duplicateLeaf, generation, 0, true);
+        if (this.isDeepLinkReuseCurrent(token, generation) && this.isLeafInWorkspace(duplicateLeaf)) {
+          this.pendingDeepLinkReuse = null;
+          this.runSynchronousReuse(() => {
+            this.app.workspace.setActiveLeaf(duplicateLeaf, { focus: true });
+            this.detachTracker();
+            this.tryAttach(duplicateLeaf, generation, 0, true);
+          });
         }
         return;
       }
 
-      if (this.stopped || generation !== this.attachGeneration) return;
-      if (!this.isLeafInWorkspace(reusableLeaf)) {
-        if (this.isLeafInWorkspace(duplicateLeaf)) {
-          this.app.workspace.setActiveLeaf(duplicateLeaf, { focus: true });
-          this.detachTracker();
-          this.tryAttach(duplicateLeaf, generation, 0, true);
-        }
-        return;
-      }
+      if (!this.isDeepLinkReuseCurrent(token, generation)) return;
+      this.pendingDeepLinkReuse = null;
       this.store.consumeOpen(path, true);
-      this.tryDetachDuplicate(duplicateLeaf, reusableLeaf, path);
-      this.detachTracker();
-      this.tryAttach(reusableLeaf, generation, 0, false);
+      this.runSynchronousReuse(() => {
+        this.tryDetachDuplicate(duplicateLeaf, reusableLeaf, path);
+        this.detachTracker();
+        this.tryAttach(reusableLeaf, generation, 0, false);
+      });
     } finally {
-      this.isReusingLeaf = false;
+      if (this.pendingDeepLinkReuse?.token === token) {
+        this.pendingDeepLinkReuse = null;
+      }
+    }
+  }
+
+  private isDeepLinkReuseCurrent(token: number, generation: number): boolean {
+    const pending = this.pendingDeepLinkReuse;
+    return !this.stopped
+      && pending?.token === token
+      && generation === this.attachGeneration
+      && this.app.workspace.getMostRecentLeaf() === pending.reusableLeaf
+      && this.isLeafInWorkspace(pending.reusableLeaf);
+  }
+
+  private isExpectedReuseWorkspaceEvent(file?: TFile | null): boolean {
+    const pending = this.pendingDeepLinkReuse;
+    if (!pending || this.app.workspace.getMostRecentLeaf() !== pending.reusableLeaf) {
+      return false;
+    }
+    return !file || file.path === pending.path;
+  }
+
+  private invalidateDeepLinkReuse(): void {
+    this.reuseOperationToken += 1;
+    this.pendingDeepLinkReuse = null;
+  }
+
+  private runSynchronousReuse<T>(action: () => T): T {
+    const previous = this.isHandlingSynchronousReuse;
+    this.isHandlingSynchronousReuse = true;
+    try {
+      return action();
+    } finally {
+      this.isHandlingSynchronousReuse = previous;
     }
   }
 
@@ -364,7 +406,12 @@ export class WorkspaceCoordinator {
   }
 
   private scheduleAttachForFile(file: TFile | null): void {
-    if (this.isReusingLeaf) return;
+    if (
+      this.isHandlingSynchronousReuse
+      || this.isExpectedReuseWorkspaceEvent(file)
+    ) {
+      return;
+    }
     if (file) this.deletedPaths.delete(file.path);
     const leaf = this.app.workspace.getMostRecentLeaf();
     if (!leaf) {
@@ -406,6 +453,7 @@ export class WorkspaceCoordinator {
   }
 
   private onRename(file: TAbstractFile, oldPath: string): void {
+    this.invalidateDeepLinkReuse();
     this.store.renamePath(oldPath, file.path);
     this.deletedPaths.add(oldPath);
     this.deletedPaths.delete(file.path);
@@ -421,6 +469,7 @@ export class WorkspaceCoordinator {
   }
 
   private onDelete(file: TAbstractFile): void {
+    this.invalidateDeepLinkReuse();
     this.deletedPaths.add(file.path);
     this.store.deletePath(file.path);
     this.app.workspace.iterateAllLeaves((leaf) => {
