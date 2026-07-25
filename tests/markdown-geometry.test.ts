@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+import { createMarkdownTracker } from "../src/adapters/markdown";
 import {
   chooseMarkdownRestore,
   findVisibleLine,
@@ -18,6 +20,13 @@ describe("Markdown 几何计算", () => {
       { line: 10, top: -20, bottom: 1 },
       { line: 11, top: 1, bottom: 20 },
     ], 0)).toBe(10);
+  });
+
+  it("skips a block with zero visible height at the viewport top", () => {
+    expect(findVisibleLine([
+      { line: 10, top: -20, bottom: 0 },
+      { line: 11, top: 0, bottom: 20 },
+    ], 0)).toBe(11);
   });
 
   it("uses exact scroll when the file did not change", () => {
@@ -53,4 +62,67 @@ describe("Markdown 几何计算", () => {
       fileMtime: 10,
     }, 20, 99)).toEqual({ type: "line", line: 99 });
   });
+
+  it("restores and marks only the current preview document block", () => {
+    const embeddedPreview = {};
+    const embedded = createPreviewBlock(4, embeddedPreview);
+    const current = createPreviewBlock(4, undefined);
+    const blocks = [embedded, current];
+    const scrollEl = {
+      clientHeight: 100,
+      scrollHeight: 1000,
+      getBoundingClientRect: () => ({ top: 0 }),
+      querySelectorAll: () => blocks,
+    };
+    current.closest.mockReturnValue(scrollEl);
+    const containerEl = {
+      querySelector: () => scrollEl,
+      querySelectorAll: () => blocks,
+    };
+    const view = {
+      containerEl,
+      currentMode: { getScroll: () => 0, applyScroll: vi.fn() },
+      editor: { lineCount: () => 10, lastLine: () => 9, scrollIntoView: vi.fn() },
+      file: { stat: { mtime: 20 } },
+      getMode: () => "preview" as const,
+    };
+    const file = { stat: { mtime: 20 } };
+    const tracker = createMarkdownTracker({} as never, view as never, file as never);
+    expect(tracker).not.toBeNull();
+
+    tracker?.restore({
+      kind: "markdown",
+      progress: 0.4,
+      scrollTop: 50,
+      line: 5,
+      totalLines: 10,
+      updatedAt: 1,
+      fileMtime: 10,
+    });
+    tracker?.markBookmark({
+      kind: "markdown",
+      progress: 0.4,
+      scrollTop: 50,
+      line: 5,
+      totalLines: 10,
+      updatedAt: 1,
+      fileMtime: 10,
+      createdAt: 2,
+    });
+
+    expect(current.scrollIntoView).toHaveBeenCalledOnce();
+    expect(embedded.scrollIntoView).not.toHaveBeenCalled();
+    expect(current.classList.add).toHaveBeenCalledWith("reading-bookmark-target");
+    expect(embedded.classList.add).not.toHaveBeenCalled();
+  });
 });
+
+function createPreviewBlock(line: number, previewRoot: object | undefined) {
+  return {
+    classList: { add: vi.fn(), remove: vi.fn() },
+    closest: vi.fn(() => previewRoot),
+    dataset: { line: String(line) },
+    getBoundingClientRect: () => ({ top: 0, bottom: 20 }),
+    scrollIntoView: vi.fn(),
+  };
+}

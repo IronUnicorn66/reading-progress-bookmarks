@@ -13,7 +13,7 @@ export type MarkdownRestoreTarget =
 export function findVisibleLine(blocks: VisibleBlock[], viewportTop: number): number | null {
   for (const block of blocks) {
     if (!Number.isFinite(block.line) || !Number.isFinite(block.bottom)) continue;
-    if (block.bottom >= viewportTop) return block.line;
+    if (block.bottom > viewportTop) return block.line;
   }
   return null;
 }

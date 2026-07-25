@@ -51,9 +51,9 @@ export function createMarkdownTracker(
     file,
     scrollEl,
     read,
-    restore: (position) => restoreMarkdownPosition(view, position),
+    restore: (position) => restoreMarkdownPosition(view, scrollEl, position),
     scrollTop: () => view.currentMode.applyScroll(0),
-    markBookmark: (bookmark) => markMarkdownBookmark(view, bookmark),
+    markBookmark: (bookmark) => markMarkdownBookmark(view, scrollEl, bookmark),
     clearMark: () => clearBookmarkMarks(view.containerEl),
   };
 }
@@ -77,7 +77,7 @@ function getMarkdownLine(
 }
 
 function findVisiblePreviewLine(scrollEl: HTMLElement): number | null {
-  const blocks = Array.from(scrollEl.querySelectorAll<HTMLElement>("[data-line]"))
+  const blocks = currentPreviewBlocks(scrollEl)
     .map((element): VisibleBlock | null => {
       const line = Number.parseInt(element.dataset.line ?? "", 10);
       const rect = element.getBoundingClientRect();
@@ -108,7 +108,11 @@ function findVisibleEditorLine(view: MarkdownView, scrollEl: HTMLElement): numbe
   return findVisibleLine(blocks, scrollEl.getBoundingClientRect().top);
 }
 
-function restoreMarkdownPosition(view: MarkdownView, position: ReadingPosition): void {
+function restoreMarkdownPosition(
+  view: MarkdownView,
+  scrollEl: HTMLElement,
+  position: ReadingPosition,
+): void {
   const target = chooseMarkdownRestore(
     position,
     view.file?.stat.mtime ?? position.fileMtime,
@@ -128,12 +132,12 @@ function restoreMarkdownPosition(view: MarkdownView, position: ReadingPosition):
     return;
   }
 
-  findPreviewBlock(view.containerEl, target.line)?.scrollIntoView({ block: "center", behavior: "auto" });
+  findPreviewBlock(scrollEl, target.line)?.scrollIntoView({ block: "center", behavior: "auto" });
 }
 
-function findPreviewBlock(root: HTMLElement, oneBasedLine: number): HTMLElement | null {
+function findPreviewBlock(scrollEl: HTMLElement, oneBasedLine: number): HTMLElement | null {
   const targetLine = oneBasedLine - 1;
-  const blocks = Array.from(root.querySelectorAll<HTMLElement>("[data-line]"));
+  const blocks = currentPreviewBlocks(scrollEl);
   const exact = blocks.find((block) => Number(block.dataset.line) === targetLine);
   if (exact) return exact;
 
@@ -145,13 +149,22 @@ function findPreviewBlock(root: HTMLElement, oneBasedLine: number): HTMLElement 
   }, null);
 }
 
-function markMarkdownBookmark(view: MarkdownView, bookmark: ReadingBookmark | undefined): void {
+function currentPreviewBlocks(scrollEl: HTMLElement): HTMLElement[] {
+  return Array.from(scrollEl.querySelectorAll<HTMLElement>("[data-line]"))
+    .filter((element) => element.closest(".markdown-preview-view") === scrollEl);
+}
+
+function markMarkdownBookmark(
+  view: MarkdownView,
+  scrollEl: HTMLElement,
+  bookmark: ReadingBookmark | undefined,
+): void {
   clearBookmarkMarks(view.containerEl);
   const line = bookmark?.line;
   if (!line) return;
 
   if (view.getMode() === "preview") {
-    findPreviewBlock(view.containerEl, line)?.classList.add("reading-bookmark-target");
+    findPreviewBlock(scrollEl, line)?.classList.add("reading-bookmark-target");
     return;
   }
 
