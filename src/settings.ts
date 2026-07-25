@@ -24,7 +24,7 @@ export class ReadingProgressSettingTab extends PluginSettingTab {
         .setDisabled(disabled)
         .onChange(async (autoResume) => {
           this.store.updateSettings({ autoResume, reuseOpenTabs: settings.reuseOpenTabs });
-          await this.store.flush();
+          await this.flushSettings();
         }),
       );
 
@@ -36,7 +36,7 @@ export class ReadingProgressSettingTab extends PluginSettingTab {
         .setDisabled(disabled)
         .onChange(async (reuseOpenTabs) => {
           this.store.updateSettings({ autoResume: settings.autoResume, reuseOpenTabs });
-          await this.store.flush();
+          await this.flushSettings();
         }),
       );
 
@@ -44,5 +44,13 @@ export class ReadingProgressSettingTab extends PluginSettingTab {
       .setName("完成阈值")
       .setDesc("固定为 98%，达到后下次打开从顶部开始。")
       .setDisabled(true);
+  }
+
+  private async flushSettings(): Promise<void> {
+    try {
+      await this.store.flush();
+    } catch (error) {
+      console.error("阅读进度设置保存失败", error);
+    }
   }
 }

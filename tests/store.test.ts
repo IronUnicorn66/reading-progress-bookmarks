@@ -86,6 +86,19 @@ describe("ReadingStateStore", () => {
     expect(backend.saveData).not.toHaveBeenCalled();
   });
 
+  it("does not write settings through a read-only store", async () => {
+    const backend = {
+      loadData: vi.fn().mockResolvedValue({ version: 99, positions: {}, bookmarks: {} }),
+      saveData: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = await ReadingStateStore.load(backend, 1500);
+
+    store.updateSettings({ autoResume: false, reuseOpenTabs: false });
+    await store.flush();
+
+    expect(backend.saveData).not.toHaveBeenCalled();
+  });
+
   it("updates settings through the store and persists them", async () => {
     const backend = {
       loadData: vi.fn().mockResolvedValue(null),

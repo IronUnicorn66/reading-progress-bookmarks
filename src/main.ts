@@ -1,9 +1,11 @@
 import { Plugin } from "obsidian";
 
+import type { ReadingAction } from "./action-availability";
 import { ReadingProgressSettingTab } from "./settings";
 import { ReadingStateStore } from "./store";
 import { StatusBarController } from "./status-bar";
 import { createTrackedView } from "./tracker";
+import { cleanupReadingProgressPlugin } from "./unload-cleanup";
 import { WorkspaceCoordinator } from "./workspace-coordinator";
 
 const STORE_DEBOUNCE_MS = 1500;
@@ -26,22 +28,22 @@ export default class ReadingProgressPlugin extends Plugin {
     this.addCommand({
       id: "set-reading-bookmark",
       name: "添加或更新当前位置书签",
-      checkCallback: (checking) => this.runWithTracker(checking, () => this.statusBar?.setBookmark()),
+      checkCallback: (checking) => this.runAction(checking, "bookmark", () => this.statusBar?.setBookmark()),
     });
     this.addCommand({
       id: "go-to-reading-bookmark",
-      name: "跳转到书签",
-      checkCallback: (checking) => this.runWithTracker(checking, () => this.statusBar?.goToBookmark()),
+      name: "跳转到当前文件书签",
+      checkCallback: (checking) => this.runAction(checking, "goToBookmark", () => this.statusBar?.goToBookmark()),
     });
     this.addCommand({
       id: "remove-reading-bookmark",
-      name: "删除书签",
-      checkCallback: (checking) => this.runWithTracker(checking, () => this.statusBar?.removeBookmark()),
+      name: "删除当前文件书签",
+      checkCallback: (checking) => this.runAction(checking, "removeBookmark", () => this.statusBar?.removeBookmark()),
     });
     this.addCommand({
       id: "reset-reading-progress",
-      name: "重置阅读进度",
-      checkCallback: (checking) => this.runWithTracker(checking, () => this.statusBar?.resetProgress()),
+      name: "重置当前文件阅读进度",
+      checkCallback: (checking) => this.runAction(checking, "resetProgress", () => this.statusBar?.resetProgress()),
     });
 
     this.addSettingTab(new ReadingProgressSettingTab(this.app, this, store));
@@ -50,17 +52,24 @@ export default class ReadingProgressPlugin extends Plugin {
   }
 
   async onunload(): Promise<void> {
-    await this.coordinator?.stop();
+    const coordinator = this.coordinator;
+    const statusBar = this.statusBar;
+    const store = this.store;
     this.coordinator = null;
-    this.statusBar?.destroy();
     this.statusBar = null;
-    await this.store?.destroy();
     this.store = null;
+
+    const failures = await cleanupReadingProgressPlugin({
+      stopCoordinator: async () => { await coordinator?.stop(); },
+      destroyStatusBar: () => statusBar?.destroy(),
+      destroyStore: async () => { await store?.destroy(); },
+    });
+    if (failures.length > 0) console.error("阅读进度插件卸载清理失败", failures);
   }
 
-  private runWithTracker(checking: boolean, action: () => void): boolean {
-    if (!this.statusBar?.hasCurrentTracker()) return false;
-    if (!checking) action();
+  private runAction(checking: boolean, action: ReadingAction, callback: () => void): boolean {
+    if (!this.statusBar?.canRun(action)) return false;
+    if (!checking) callback();
     return true;
   }
 }

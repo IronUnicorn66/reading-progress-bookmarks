@@ -1,5 +1,6 @@
 import { Menu, Notice, Plugin } from "obsidian";
 
+import { canUseReadingAction, type ReadingAction } from "./action-availability";
 import type { ReadingBookmark } from "./model";
 import { ReadingStateStore } from "./store";
 import { formatReadingStatus } from "./status-format";
@@ -20,8 +21,12 @@ export class StatusBarController {
     this.update();
   }
 
-  hasCurrentTracker(): boolean {
-    return this.coordinator.getCurrentTracker() !== null;
+  canRun(action: ReadingAction): boolean {
+    const tracker = this.coordinator.getCurrentTracker();
+    return canUseReadingAction(action, {
+      hasTracker: tracker !== null,
+      hasBookmark: Boolean(tracker && this.store.getBookmark(tracker.file.path)),
+    });
   }
 
   update(): void {
@@ -42,8 +47,7 @@ export class StatusBarController {
   }
 
   openMenu(event: MouseEvent): void {
-    if (!this.hasCurrentTracker()) return;
-    const hasBookmark = Boolean(this.currentBookmark());
+    if (!this.canRun("bookmark")) return;
     const menu = new Menu();
     menu.addItem((item) => item
       .setTitle("添加或更新当前位置书签")
@@ -53,13 +57,13 @@ export class StatusBarController {
     menu.addItem((item) => item
       .setTitle("跳转到书签")
       .setIcon("locate-fixed")
-      .setDisabled(!hasBookmark)
+      .setDisabled(!this.canRun("goToBookmark"))
       .onClick(() => this.goToBookmark()),
     );
     menu.addItem((item) => item
       .setTitle("删除书签")
       .setIcon("bookmark-minus")
-      .setDisabled(!hasBookmark)
+      .setDisabled(!this.canRun("removeBookmark"))
       .onClick(() => this.removeBookmark()),
     );
     menu.addItem((item) => item
@@ -109,7 +113,7 @@ export class StatusBarController {
   }
 
   resetProgress(): void {
-    if (!this.hasCurrentTracker()) return;
+    if (!this.canRun("resetProgress")) return;
     this.coordinator.resetCurrentProgress();
     this.update();
     new Notice("已重置当前文件阅读进度");

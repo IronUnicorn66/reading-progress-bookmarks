@@ -23,6 +23,23 @@ describe("formatReadingStatus", () => {
     })).toBe("MD 42% · 128/500 行 · 书签 96 行");
   });
 
+  it("uses Chinese loading text while document geometry is unavailable", () => {
+    expect(formatReadingStatus({
+      kind: "markdown",
+      progress: 0,
+      scrollTop: 0,
+      updatedAt: 2,
+      fileMtime: 1,
+    })).toBe("MD 0% · 行号加载中");
+    expect(formatReadingStatus({
+      kind: "pdf",
+      progress: 1,
+      scrollTop: 0,
+      updatedAt: 2,
+      fileMtime: 1,
+    })).toBe("PDF 100% · 页码加载中");
+  });
+
   it("formats pdf status and bookmark page", () => {
     expect(formatReadingStatus({
       kind: "pdf",
