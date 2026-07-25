@@ -6,6 +6,7 @@ import type {
   WorkspaceLeaf,
 } from "obsidian";
 
+import type { ReadingPosition } from "./model";
 import type { ReadingStateStore } from "./store";
 import type { TrackedView } from "./tracker";
 import {
@@ -18,6 +19,12 @@ import {
 
 const ATTACH_RETRIES = 30;
 const ATTACH_RETRY_DELAY_MS = 100;
+const PDF_USER_SCROLL_EVENTS = ["wheel", "pointerdown", "touchstart"] as const;
+const PDF_RESTORE_STABLE_MS = 5000;
+const PDF_RESTORE_DEADLINE_MS = 12000;
+const PDF_RESTORE_RECHECK_MS = 250;
+const PDF_RESTORE_MAX_APPLIES = 8;
+const PDF_PAGE_OFFSET_TOLERANCE = 0.1;
 
 type TrackerFactory = (leaf: WorkspaceLeaf) => TrackedView | null;
 
@@ -25,6 +32,19 @@ interface PendingDeepLinkReuse {
   token: number;
   reusableLeaf: WorkspaceLeaf;
   path: string;
+}
+
+interface PendingPdfRestore {
+  token: number;
+  generation: number;
+  leaf: WorkspaceLeaf;
+  path: string;
+  position: ReadingPosition;
+  deadlineAt: number;
+  applyCount: number;
+  timer: ReturnType<typeof setTimeout> | null;
+  deadlineTimer: ReturnType<typeof setTimeout> | null;
+  intentTarget: EventTarget | null;
 }
 
 export interface WorkspaceCoordinatorOptions {
@@ -40,6 +60,8 @@ export class WorkspaceCoordinator {
   private isHandlingSynchronousReuse = false;
   private reuseOperationToken = 0;
   private pendingDeepLinkReuse: PendingDeepLinkReuse | null = null;
+  private pdfRestoreToken = 0;
+  private pendingPdfRestore: PendingPdfRestore | null = null;
   private started = false;
   private stopped = false;
   private readonly eventCleanups: Array<() => void> = [];
@@ -50,6 +72,7 @@ export class WorkspaceCoordinator {
   private nextLeafId = 1;
   private readonly windowTarget: EventTarget | null;
   private readonly onScrollBound = (): void => this.onScroll();
+  private readonly onPdfUserScrollIntentBound = (): void => this.onPdfUserScrollIntent();
   private readonly onBlurBound = (): void => this.captureCurrent(true);
   private readonly onBeforeUnloadBound = (): void => this.captureCurrent(true);
 
@@ -98,10 +121,20 @@ export class WorkspaceCoordinator {
   scheduleAttach(leaf?: WorkspaceLeaf | null): void {
     if (this.stopped) return;
     this.invalidateDeepLinkReuse();
-    this.captureCurrent(true);
+    const targetLeaf = leaf ?? this.app.workspace.getMostRecentLeaf();
+    const keepPendingPdfRestore = this.shouldKeepPendingPdfRestore(targetLeaf);
+    if (this.pendingPdfRestore) {
+      this.flushStore();
+      if (!keepPendingPdfRestore) this.cancelPendingPdfRestore();
+    } else {
+      this.captureCurrent(true);
+    }
     this.cancelRetry();
     const generation = ++this.attachGeneration;
-    const targetLeaf = leaf ?? this.app.workspace.getMostRecentLeaf();
+    if (keepPendingPdfRestore && this.pendingPdfRestore) {
+      this.pendingPdfRestore.generation = generation;
+      this.armPendingPdfStability(this.pendingPdfRestore);
+    }
     if (!targetLeaf || this.detachedLeaves.has(targetLeaf)) {
       this.detachTracker();
       return;
@@ -132,7 +165,16 @@ export class WorkspaceCoordinator {
   captureCurrent(immediate: boolean): void {
     const tracker = this.tracker;
     if (!tracker) return;
-    const path = this.getLeafPath(tracker.leaf) ?? tracker.file.path;
+    const leafPath = this.getLeafPath(tracker.leaf);
+    if (leafPath && leafPath !== tracker.file.path) {
+      if (immediate) this.flushStore();
+      return;
+    }
+    if (this.matchesPendingPdfRestore(tracker)) {
+      if (immediate) this.flushStore();
+      return;
+    }
+    const path = leafPath ?? tracker.file.path;
     if (this.deletedPaths.has(path) || this.deletedPaths.has(tracker.file.path)) return;
     this.store.savePosition(path, tracker.read());
     if (immediate) this.flushStore();
@@ -143,6 +185,7 @@ export class WorkspaceCoordinator {
     if (!tracker) return;
     const path = this.getLeafPath(tracker.leaf) ?? tracker.file.path;
     if (this.deletedPaths.has(path)) return;
+    this.cancelPendingPdfRestore();
     tracker.scrollTop();
     this.store.resetPosition(path);
     this.options.onTrackerUpdate?.(tracker);
@@ -159,6 +202,7 @@ export class WorkspaceCoordinator {
     this.stopped = true;
     this.started = false;
     this.invalidateDeepLinkReuse();
+    this.cancelPendingPdfRestore();
     this.attachGeneration += 1;
     this.cancelRetry();
     this.detachTracker();
@@ -201,16 +245,25 @@ export class WorkspaceCoordinator {
     const isNewOpen = consumeOpen && this.openedPathByLeaf.get(leaf) !== path;
     if (isNewOpen) {
       const decision = this.getRestoreDecision(path, this.getOpenContext(leaf));
-      this.applyRestoreDecision(tracker, decision);
+      if (
+        decision.type === "restore"
+        && decision.position.kind === "pdf"
+        && tracker.kind === "pdf"
+      ) {
+        if (!isPdfNativePageJump(tracker.read(), decision.position)) {
+          this.beginPendingPdfRestore(leaf, path, decision.position, generation, tracker);
+          this.replayPendingPdfRestore(tracker, generation);
+        }
+      } else {
+        this.applyRestoreDecision(tracker, decision);
+      }
       this.openedPathByLeaf.set(leaf, path);
     } else if (!consumeOpen) {
       this.openedPathByLeaf.set(leaf, path);
     }
+    if (!isNewOpen) this.replayPendingPdfRestore(tracker, generation);
 
-    this.tracker = tracker;
-    tracker.scrollEl.addEventListener("scroll", this.onScrollBound, { passive: true });
-    this.options.onTrackerChange?.(tracker);
-    this.options.onTrackerUpdate?.(tracker);
+    this.mountTracker(tracker);
   }
 
   private getOpenContext(leaf: WorkspaceLeaf): OpenContext {
@@ -426,8 +479,258 @@ export class WorkspaceCoordinator {
     if (!tracker) return;
     const path = this.getLeafPath(tracker.leaf) ?? tracker.file.path;
     if (this.deletedPaths.has(path)) return;
+    if (this.matchesPendingPdfRestore(tracker)) {
+      const pending = this.pendingPdfRestore;
+      if (pending && !this.isPendingPdfRestoreContextValid(pending)) {
+        this.releasePendingPdfRestore(pending);
+        this.captureCurrent(false);
+        this.options.onTrackerUpdate?.(this.tracker ?? tracker);
+        return;
+      }
+      const currentPosition = tracker.read();
+      if (pending && isPdfNativePageJump(currentPosition, pending.position)) {
+        this.releasePendingPdfRestore(pending);
+        this.captureCurrent(false);
+        this.options.onTrackerUpdate?.(this.tracker ?? tracker);
+        return;
+      }
+      if (pending && !isPdfRestoreTarget(currentPosition, pending.position)) {
+        this.replayPendingPdfRestore(tracker, pending.generation);
+      }
+      this.options.onTrackerUpdate?.(tracker);
+      return;
+    }
     this.captureCurrent(false);
     this.options.onTrackerUpdate?.(tracker);
+  }
+
+  private onPdfUserScrollIntent(): void {
+    const pending = this.pendingPdfRestore;
+    if (!pending) return;
+    const latestTracker = this.createTracker(pending.leaf);
+    if (
+      latestTracker
+      && latestTracker.kind === "pdf"
+      && latestTracker.file.path === pending.path
+      && this.tracker?.scrollEl !== latestTracker.scrollEl
+    ) {
+      this.detachTracker();
+      this.mountTracker(latestTracker);
+    }
+    this.cancelPendingPdfRestore();
+  }
+
+  private beginPendingPdfRestore(
+    leaf: WorkspaceLeaf,
+    path: string,
+    position: ReadingPosition,
+    generation: number,
+    tracker: TrackedView,
+  ): void {
+    const token = ++this.pdfRestoreToken;
+    const pending: PendingPdfRestore = {
+      token,
+      generation,
+      leaf,
+      path,
+      position: { ...position },
+      deadlineAt: Date.now() + PDF_RESTORE_DEADLINE_MS,
+      applyCount: 0,
+      timer: null,
+      deadlineTimer: null,
+      intentTarget: null,
+    };
+    this.pendingPdfRestore = pending;
+    this.refreshPendingPdfIntentTarget(pending, tracker.scrollEl);
+    pending.deadlineTimer = setTimeout(() => {
+      if (this.pendingPdfRestore?.token === token) this.releasePendingPdfRestore(pending);
+    }, PDF_RESTORE_DEADLINE_MS);
+  }
+
+  private replayPendingPdfRestore(tracker: TrackedView, generation: number): void {
+    const pending = this.pendingPdfRestore;
+    if (
+      !pending
+      || pending.generation !== generation
+      || pending.leaf !== tracker.leaf
+      || pending.path !== tracker.file.path
+      || tracker.kind !== "pdf"
+    ) {
+      return;
+    }
+    if (!this.isPendingPdfRestoreContextValid(pending)) {
+      this.releasePendingPdfRestore(pending);
+      return;
+    }
+    if (pending.applyCount >= PDF_RESTORE_MAX_APPLIES) return;
+    this.refreshPendingPdfIntentTarget(pending, tracker.scrollEl);
+    tracker.restore(pending.position);
+    pending.applyCount += 1;
+    this.armPendingPdfStability(pending);
+  }
+
+  private armPendingPdfStability(
+    pending: PendingPdfRestore,
+    requestedDelay = PDF_RESTORE_STABLE_MS,
+  ): void {
+    if (pending.timer !== null) clearTimeout(pending.timer);
+    const remaining = pending.deadlineAt - Date.now();
+    if (remaining <= 0) {
+      this.releasePendingPdfRestore(pending);
+      return;
+    }
+    const token = pending.token;
+    const generation = pending.generation;
+    pending.timer = setTimeout(() => {
+      if (this.pendingPdfRestore?.token !== token) return;
+      pending.timer = null;
+      if (pending.generation !== generation) {
+        this.armPendingPdfStability(pending);
+        return;
+      }
+      this.verifyPendingPdfStability(pending);
+    }, Math.min(requestedDelay, remaining));
+  }
+
+  private verifyPendingPdfStability(pending: PendingPdfRestore): void {
+    if (
+      this.pendingPdfRestore !== pending
+      || !this.isPendingPdfRestoreContextValid(pending)
+    ) {
+      this.releasePendingPdfRestore(pending);
+      return;
+    }
+
+    const latestTracker = this.createTracker(pending.leaf);
+    if (!latestTracker) {
+      this.armPendingPdfStability(pending, PDF_RESTORE_RECHECK_MS);
+      return;
+    }
+    if (
+      latestTracker.kind !== "pdf"
+      || latestTracker.file.path !== pending.path
+    ) {
+      this.cancelPendingPdfRestore();
+      return;
+    }
+
+    const current = this.tracker;
+    if (
+      !current
+      || current.leaf !== pending.leaf
+      || current.scrollEl !== latestTracker.scrollEl
+    ) {
+      if (isPdfNativePageJump(latestTracker.read(), pending.position)) {
+        this.releasePendingPdfRestore(pending);
+        return;
+      }
+      this.detachTracker();
+      this.replayPendingPdfRestore(latestTracker, pending.generation);
+      this.mountTracker(latestTracker);
+      if (pending.applyCount >= PDF_RESTORE_MAX_APPLIES) {
+        this.armPendingPdfStability(pending);
+      }
+      return;
+    }
+
+    if (isPdfRestoreTarget(current.read(), pending.position)) {
+      this.cancelPendingPdfRestore();
+      return;
+    }
+    if (pending.applyCount < PDF_RESTORE_MAX_APPLIES) {
+      this.replayPendingPdfRestore(current, pending.generation);
+    } else {
+      this.armPendingPdfStability(pending);
+    }
+  }
+
+  private matchesPendingPdfRestore(tracker: TrackedView): boolean {
+    const pending = this.pendingPdfRestore;
+    if (!pending || tracker.kind !== "pdf" || pending.leaf !== tracker.leaf) return false;
+    return tracker.file.path === pending.path;
+  }
+
+  private shouldKeepPendingPdfRestore(leaf: WorkspaceLeaf | null): boolean {
+    const pending = this.pendingPdfRestore;
+    if (
+      !pending
+      || !leaf
+      || pending.leaf !== leaf
+      || !this.isLeafInWorkspace(leaf)
+      || detectDeepLink(this.getOpenContext(leaf))
+    ) {
+      return false;
+    }
+    const path = this.getLeafPath(leaf);
+    return path === null || path === pending.path;
+  }
+
+  private isPendingPdfRestoreContextValid(pending: PendingPdfRestore): boolean {
+    if (
+      Date.now() >= pending.deadlineAt
+      || !this.isLeafInWorkspace(pending.leaf)
+      || this.app.workspace.getMostRecentLeaf() !== pending.leaf
+      || detectDeepLink(this.getOpenContext(pending.leaf))
+    ) {
+      return false;
+    }
+    const path = this.getLeafPath(pending.leaf);
+    return path === null || path === pending.path;
+  }
+
+  private refreshPendingPdfIntentTarget(
+    pending: PendingPdfRestore,
+    fallback: EventTarget,
+  ): void {
+    const view = pending.leaf.view as typeof pending.leaf.view & {
+      containerEl?: EventTarget;
+    };
+    const target = view.containerEl ?? fallback;
+    if (target === pending.intentTarget) return;
+    if (pending.intentTarget) {
+      for (const eventName of PDF_USER_SCROLL_EVENTS) {
+        pending.intentTarget.removeEventListener(eventName, this.onPdfUserScrollIntentBound);
+      }
+    }
+    pending.intentTarget = target;
+    for (const eventName of PDF_USER_SCROLL_EVENTS) {
+      target.addEventListener(eventName, this.onPdfUserScrollIntentBound, { passive: true });
+    }
+  }
+
+  private releasePendingPdfRestore(pending: PendingPdfRestore): void {
+    if (this.pendingPdfRestore !== pending) return;
+    if (
+      this.isLeafInWorkspace(pending.leaf)
+      && this.app.workspace.getMostRecentLeaf() === pending.leaf
+      && this.getLeafPath(pending.leaf) === pending.path
+    ) {
+      const latestTracker = this.createTracker(pending.leaf);
+      if (
+        latestTracker
+        && latestTracker.kind === "pdf"
+        && latestTracker.file.path === pending.path
+        && this.tracker?.scrollEl !== latestTracker.scrollEl
+      ) {
+        this.detachTracker();
+        this.mountTracker(latestTracker);
+      }
+    }
+    this.cancelPendingPdfRestore();
+  }
+
+  private cancelPendingPdfRestore(): void {
+    const pending = this.pendingPdfRestore;
+    this.pdfRestoreToken += 1;
+    this.pendingPdfRestore = null;
+    if (!pending) return;
+    if (pending.timer !== null) clearTimeout(pending.timer);
+    if (pending.deadlineTimer !== null) clearTimeout(pending.deadlineTimer);
+    if (pending.intentTarget) {
+      for (const eventName of PDF_USER_SCROLL_EVENTS) {
+        pending.intentTarget.removeEventListener(eventName, this.onPdfUserScrollIntentBound);
+      }
+    }
   }
 
   private isSupportedLeaf(leaf: WorkspaceLeaf): boolean {
@@ -446,6 +749,13 @@ export class WorkspaceCoordinator {
     this.options.onTrackerChange?.(null);
   }
 
+  private mountTracker(tracker: TrackedView): void {
+    this.tracker = tracker;
+    tracker.scrollEl.addEventListener("scroll", this.onScrollBound, { passive: true });
+    this.options.onTrackerChange?.(tracker);
+    this.options.onTrackerUpdate?.(tracker);
+  }
+
   private cancelRetry(): void {
     if (this.retryTimer === null) return;
     clearTimeout(this.retryTimer);
@@ -454,6 +764,7 @@ export class WorkspaceCoordinator {
 
   private onRename(file: TAbstractFile, oldPath: string): void {
     this.invalidateDeepLinkReuse();
+    if (this.pendingPdfRestore?.path === oldPath) this.cancelPendingPdfRestore();
     this.store.renamePath(oldPath, file.path);
     this.deletedPaths.add(oldPath);
     this.deletedPaths.delete(file.path);
@@ -470,6 +781,7 @@ export class WorkspaceCoordinator {
 
   private onDelete(file: TAbstractFile): void {
     this.invalidateDeepLinkReuse();
+    if (this.pendingPdfRestore?.path === file.path) this.cancelPendingPdfRestore();
     this.deletedPaths.add(file.path);
     this.store.deletePath(file.path);
     this.app.workspace.iterateAllLeaves((leaf) => {
@@ -510,4 +822,28 @@ export class WorkspaceCoordinator {
       console.error("阅读进度保存失败", error);
     });
   }
+}
+
+function isPdfNativePageJump(
+  current: ReadingPosition,
+  target: ReadingPosition,
+): boolean {
+  if (current.kind !== "pdf" || target.kind !== "pdf") return false;
+  if (current.page === undefined || target.page === undefined) return false;
+  return current.page > 1 && current.page !== target.page;
+}
+
+function isPdfRestoreTarget(
+  current: ReadingPosition,
+  target: ReadingPosition,
+): boolean {
+  if (current.kind !== "pdf" || target.kind !== "pdf") return false;
+  if (target.page !== undefined) {
+    if (current.page !== target.page) return false;
+    if (target.pageOffset === undefined || current.pageOffset === undefined) return true;
+    return Math.abs(current.pageOffset - target.pageOffset) <= PDF_PAGE_OFFSET_TOLERANCE;
+  }
+  if (Math.abs(current.progress - target.progress) <= 0.02) return true;
+  const scrollTolerance = Math.max(24, target.scrollTop * 0.02);
+  return Math.abs(current.scrollTop - target.scrollTop) <= scrollTolerance;
 }

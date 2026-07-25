@@ -367,6 +367,491 @@ describe("WorkspaceCoordinator", () => {
     expect(store.consumeOpen).toHaveBeenCalledWith("b.md", false);
   });
 
+  it("replays a pending PDF restore after same-leaf reattach without saving initialization zero", async () => {
+    vi.useFakeTimers();
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const initializationZero = pdfPositionAt(1, 0, 0, 0);
+    const first = createMutablePdfTracker(leaf, target);
+    const second = createMutablePdfTracker(leaf, initializationZero);
+    let current = first;
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => current.value,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    expect(first.restore).toHaveBeenCalledWith(target);
+    store.savePosition.mockClear();
+
+    first.setPosition(initializationZero);
+    first.scroll.dispatchEvent(new Event("scroll"));
+    await vi.advanceTimersByTimeAsync(3500);
+    current = second;
+    coordinator.scheduleAttach(leaf);
+    second.scroll.dispatchEvent(new Event("scroll"));
+
+    expect(second.restore).toHaveBeenCalledWith(target);
+    expect(store.savePosition).not.toHaveBeenCalledWith(
+      "a.pdf",
+      expect.objectContaining({ page: 1, scrollTop: 0 }),
+    );
+  });
+
+  it("cancels a pending PDF restore on file switch without saving the transient top", async () => {
+    vi.useFakeTimers();
+    const pdfLeaf = createLeaf("a.pdf");
+    const markdownLeaf = createLeaf("b.md");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const initializationZero = pdfPositionAt(1, 0, 0, 0);
+    const pdf = createMutablePdfTracker(pdfLeaf, target);
+    const markdown = createTracker(markdownLeaf);
+    const app = createApp([pdfLeaf]);
+    const store = createStore();
+    store.consumeOpen
+      .mockReturnValueOnce({ type: "restore", position: target })
+      .mockReturnValueOnce({ type: "none" });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      (leaf) => leaf === pdfLeaf ? pdf.value : markdown.value,
+    );
+
+    coordinator.scheduleAttach(pdfLeaf);
+    store.savePosition.mockClear();
+    store.flush.mockClear();
+    pdf.setPosition(initializationZero);
+    app.addLeaf(markdownLeaf);
+    coordinator.scheduleAttach(markdownLeaf);
+    await vi.runAllTimersAsync();
+
+    expect(store.savePosition).not.toHaveBeenCalledWith(
+      "a.pdf",
+      expect.objectContaining({ page: 1, scrollTop: 0 }),
+    );
+    expect(store.flush).toHaveBeenCalled();
+    expect(pdf.restore).toHaveBeenCalledTimes(1);
+    expect(coordinator.getCurrentTracker()?.leaf).toBe(markdownLeaf);
+  });
+
+  it("flushes without writing an old PDF position into a new file on the same leaf", () => {
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const oldTracker = createMutablePdfTracker(leaf, target);
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    let current: TrackedView = oldTracker.value;
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => current,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    store.savePosition.mockClear();
+    store.flush.mockClear();
+    const nextFile = { path: "b.pdf", extension: "pdf" } as TFile;
+    (leaf.view as unknown as { file: TFile }).file = nextFile;
+    oldTracker.scroll.dispatchEvent(new Event("scroll"));
+    current = createMutablePdfTracker(leaf, pdfPositionAt(1, 0, 0, 0)).value;
+    coordinator.scheduleAttach(leaf);
+
+    expect(store.savePosition).not.toHaveBeenCalled();
+    expect(store.flush).toHaveBeenCalled();
+    expect(coordinator.getCurrentTracker()?.file.path).toBe("b.pdf");
+  });
+
+  it("lets a same-leaf PDF deep link cancel pending restore before capture", () => {
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const initializationZero = pdfPositionAt(1, 0, 0, 0);
+    const tracker = createMutablePdfTracker(leaf, target);
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => tracker.value,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    store.savePosition.mockClear();
+    tracker.setPosition(initializationZero);
+    leaf.setSubpath("#page=8");
+    coordinator.scheduleAttach(leaf);
+
+    expect(store.savePosition).not.toHaveBeenCalledWith(
+      "a.pdf",
+      expect.objectContaining({ page: 1, scrollTop: 0 }),
+    );
+    expect(tracker.restore).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets user wheel scrolling replace a pending PDF restore", () => {
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const userPosition = pdfPositionAt(27, 0.42, 10800, 0.81);
+    const tracker = createMutablePdfTracker(leaf, target);
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => tracker.value,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    store.savePosition.mockClear();
+    leafRoot(leaf).dispatchEvent(new Event("wheel"));
+    tracker.setPosition(userPosition);
+    tracker.scroll.dispatchEvent(new Event("scroll"));
+
+    expect(store.savePosition).toHaveBeenCalledWith("a.pdf", userPosition);
+  });
+
+  it("finishes a PDF restore after the target stays stable for five seconds", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(0));
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const laterPosition = pdfPositionAt(25, 0.25, 9900, 0.75);
+    const tracker = createMutablePdfTracker(leaf, target);
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => tracker.value,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    await vi.advanceTimersByTimeAsync(5000);
+    store.savePosition.mockClear();
+    tracker.setPosition(laterPosition);
+    tracker.scroll.dispatchEvent(new Event("scroll"));
+
+    expect(store.savePosition).toHaveBeenCalledWith("a.pdf", laterPosition);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rechecks the leaf tracker at the stable boundary after a silent PDF replacement", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(0));
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const initializationZero = pdfPositionAt(1, 0, 0, 0);
+    const first = createMutablePdfTracker(leaf, target);
+    const second = createMutablePdfTracker(leaf, initializationZero);
+    let current = first;
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => current.value,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    await vi.advanceTimersByTimeAsync(3350);
+    current = second;
+    await vi.advanceTimersByTimeAsync(1650);
+
+    expect(second.restore).toHaveBeenCalledWith(target);
+    expect(second.scroll.addEventListener).toHaveBeenCalledAfter(second.restore);
+    expect(coordinator.getCurrentTracker()?.scrollEl).toBe(second.value.scrollEl);
+  });
+
+  it("hands a silently replaced PDF tracker to user wheel input before stability check", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(0));
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const userPosition = pdfPositionAt(27, 0.42, 10800, 0.81);
+    const first = createMutablePdfTracker(leaf, target);
+    const second = createMutablePdfTracker(leaf, userPosition);
+    let current = first;
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => current.value,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    store.savePosition.mockClear();
+    await vi.advanceTimersByTimeAsync(3350);
+    current = second;
+    leafRoot(leaf).dispatchEvent(new Event("wheel"));
+    second.scroll.dispatchEvent(new Event("scroll"));
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(coordinator.getCurrentTracker()?.scrollEl).toBe(second.value.scrollEl);
+    expect(store.savePosition).toHaveBeenCalledWith("a.pdf", userPosition);
+    expect(second.restore).not.toHaveBeenCalled();
+  });
+
+  it("lets a PDF deep link cancel pending restore from the scroll path", () => {
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const deepLinkPosition = pdfPositionAt(8, 0, 2800, 0.22);
+    const tracker = createMutablePdfTracker(leaf, target);
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => tracker.value,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    store.savePosition.mockClear();
+    leaf.setSubpath("#page=8");
+    tracker.setPosition(deepLinkPosition);
+    tracker.scroll.dispatchEvent(new Event("scroll"));
+
+    expect(tracker.restore).toHaveBeenCalledTimes(1);
+    expect(store.savePosition).toHaveBeenCalledWith("a.pdf", deepLinkPosition);
+  });
+
+  it("lets a native PDF page jump win when Obsidian clears the deep-link context", () => {
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const nativePageJump = pdfPositionAt(5, 0, 1600, 0.13);
+    const tracker = createMutablePdfTracker(leaf, target);
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => tracker.value,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    store.savePosition.mockClear();
+    tracker.setPosition(nativePageJump);
+    tracker.scroll.dispatchEvent(new Event("scroll"));
+
+    expect(tracker.restore).toHaveBeenCalledTimes(1);
+    expect(store.savePosition).toHaveBeenCalledWith("a.pdf", nativePageJump);
+  });
+
+  it("preserves a native PDF page jump already applied before the tracker attaches", () => {
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const nativePageJump = pdfPositionAt(5, 0, 1600, 0.13);
+    const tracker = createMutablePdfTracker(leaf, nativePageJump);
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => tracker.value,
+    );
+
+    coordinator.scheduleAttach(leaf);
+
+    expect(tracker.restore).not.toHaveBeenCalled();
+  });
+
+  it("preserves a native PDF page jump on a silently replaced tracker", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(0));
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const nativePageJump = pdfPositionAt(5, 0, 1600, 0.13);
+    const first = createMutablePdfTracker(leaf, target);
+    const second = createMutablePdfTracker(leaf, nativePageJump);
+    let current = first;
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => current.value,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    await vi.advanceTimersByTimeAsync(3350);
+    current = second;
+    await vi.advanceTimersByTimeAsync(1650);
+
+    expect(second.restore).not.toHaveBeenCalled();
+    expect(coordinator.getCurrentTracker()?.scrollEl).toBe(second.value.scrollEl);
+  });
+
+  it("expires a pending PDF restore after a generation change leaves no tracker", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(0));
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const first = createMutablePdfTracker(leaf, target);
+    const second = createMutablePdfTracker(leaf, target);
+    let current: ReturnType<typeof createMutablePdfTracker> | null = first;
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => current?.value ?? null,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    current = null;
+    coordinator.scheduleAttach(leaf);
+    await vi.advanceTimersByTimeAsync(12000);
+    current = second;
+    coordinator.scheduleAttach(leaf);
+
+    expect(second.restore).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("adopts a silently replaced PDF tracker when the hard deadline releases control", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(0));
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const initializationZero = pdfPositionAt(1, 0, 0, 0);
+    const userPosition = pdfPositionAt(27, 0.42, 10800, 0.81);
+    const first = createMutablePdfTracker(leaf, target);
+    const second = createMutablePdfTracker(leaf, userPosition);
+    let current = first;
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => current.value,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    await vi.advanceTimersByTimeAsync(4500);
+    first.setPosition(initializationZero);
+    first.scroll.dispatchEvent(new Event("scroll"));
+    await vi.advanceTimersByTimeAsync(4500);
+    first.scroll.dispatchEvent(new Event("scroll"));
+    await vi.advanceTimersByTimeAsync(2000);
+    current = second;
+    await vi.advanceTimersByTimeAsync(1000);
+    store.savePosition.mockClear();
+    second.scroll.dispatchEvent(new Event("scroll"));
+
+    expect(coordinator.getCurrentTracker()?.scrollEl).toBe(second.value.scrollEl);
+    expect(second.restore).not.toHaveBeenCalled();
+    expect(store.savePosition).toHaveBeenCalledWith("a.pdf", userPosition);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("adopts a replacement tracker before a PDF deep link releases control", () => {
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const deepLinkPosition = pdfPositionAt(8, 0, 2800, 0.22);
+    const first = createMutablePdfTracker(leaf, target);
+    const second = createMutablePdfTracker(leaf, deepLinkPosition);
+    let current = first;
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => current.value,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    store.savePosition.mockClear();
+    current = second;
+    leaf.setSubpath("#page=8");
+    first.scroll.dispatchEvent(new Event("scroll"));
+
+    expect(coordinator.getCurrentTracker()?.scrollEl).toBe(second.value.scrollEl);
+    expect(second.restore).not.toHaveBeenCalled();
+    expect(store.savePosition).toHaveBeenCalledWith("a.pdf", deepLinkPosition);
+  });
+
+  it("bounds repeated automatic PDF restore attempts and releases at the deadline", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(0));
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const initializationZero = pdfPositionAt(1, 0, 0, 0);
+    const laterPosition = pdfPositionAt(26, 0.3, 10300, 0.78);
+    const tracker = createMutablePdfTracker(leaf, target);
+    const app = createApp([leaf]);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => tracker.value,
+    );
+
+    coordinator.scheduleAttach(leaf);
+    store.savePosition.mockClear();
+    for (let index = 0; index < 12; index += 1) {
+      tracker.setPosition(initializationZero);
+      tracker.scroll.dispatchEvent(new Event("scroll"));
+      await vi.advanceTimersByTimeAsync(10);
+    }
+
+    expect(tracker.restore).toHaveBeenCalledTimes(8);
+    expect(store.savePosition).not.toHaveBeenCalledWith(
+      "a.pdf",
+      expect.objectContaining({ page: 1, scrollTop: 0 }),
+    );
+
+    await vi.advanceTimersByTimeAsync(12000);
+    expect(vi.getTimerCount()).toBe(0);
+    tracker.setPosition(laterPosition);
+    tracker.scroll.dispatchEvent(new Event("scroll"));
+    expect(store.savePosition).toHaveBeenCalledWith("a.pdf", laterPosition);
+  });
+
+  it("flushes without capturing a transient PDF top while restore is pending", async () => {
+    const leaf = createLeaf("a.pdf");
+    const target = pdfPositionAt(24, 0.18, 9375, 0.708);
+    const initializationZero = pdfPositionAt(1, 0, 0, 0);
+    const tracker = createMutablePdfTracker(leaf, target);
+    const app = createApp([leaf]);
+    const store = createStore();
+    const windowTarget = new EventTarget();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: target });
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => tracker.value,
+      { windowTarget },
+    );
+    coordinator.start();
+    coordinator.scheduleAttach(leaf);
+    store.savePosition.mockClear();
+    store.flush.mockClear();
+    tracker.setPosition(initializationZero);
+
+    windowTarget.dispatchEvent(new Event("blur"));
+    await Promise.resolve();
+
+    expect(store.savePosition).not.toHaveBeenCalled();
+    expect(store.flush).toHaveBeenCalledTimes(1);
+  });
+
   it("captures and flushes on switch and blur, and reset keeps the bookmark", async () => {
     const leaf = createLeaf("a.md");
     const tracker = createTracker(leaf);
@@ -466,24 +951,56 @@ function positionAt(progress: number): ReadingPosition {
   };
 }
 
+function pdfPositionAt(
+  page: number,
+  pageOffset: number,
+  scrollTop: number,
+  progress: number,
+): ReadingPosition {
+  return {
+    kind: "pdf",
+    progress,
+    scrollTop,
+    page,
+    totalPages: 34,
+    pageOffset,
+    updatedAt: 10,
+    fileMtime: 9,
+  };
+}
+
 function createLeaf(
   path: string,
   subpath?: string,
   events: string[] = [],
   name = path,
   viewType = path.endsWith(".pdf") ? "pdf" : "markdown",
-): WorkspaceLeaf & { detach: ReturnType<typeof vi.fn>; setViewState: ReturnType<typeof vi.fn> } {
+): WorkspaceLeaf & {
+  detach: ReturnType<typeof vi.fn>;
+  setViewState: ReturnType<typeof vi.fn>;
+  setSubpath(next: string | undefined): void;
+} {
   const file = { path, extension: path.endsWith(".pdf") ? "pdf" : "md" } as TFile;
+  let currentSubpath = subpath;
+  const containerEl = new EventTarget();
   return {
-    view: { file, getViewType: () => viewType },
+    view: { file, containerEl, getViewType: () => viewType },
     getViewState: () => ({ type: viewType, state: { file: file.path } }),
-    getEphemeralState: () => subpath ? { subpath } : {},
+    getEphemeralState: () => currentSubpath ? { subpath: currentSubpath } : {},
     setViewState: vi.fn().mockResolvedValue(undefined),
     detach: vi.fn(() => events.push(`detach:${name}`)),
+    setSubpath(next: string | undefined) {
+      currentSubpath = next;
+    },
   } as unknown as WorkspaceLeaf & {
     detach: ReturnType<typeof vi.fn>;
     setViewState: ReturnType<typeof vi.fn>;
+    setSubpath(next: string | undefined): void;
   };
+}
+
+function leafRoot(leaf: WorkspaceLeaf): EventTarget {
+  return (leaf.view as unknown as { containerEl: EventTarget }).containerEl;
 }
 
 function setLeafPath(leaf: WorkspaceLeaf, path: string): void {
@@ -525,6 +1042,37 @@ function createTracker(leaf: WorkspaceLeaf) {
     scrollTop,
     markBookmark,
     clearMark,
+  };
+}
+
+function createMutablePdfTracker(leaf: WorkspaceLeaf, initialPosition: ReadingPosition) {
+  let position = initialPosition;
+  const scroll = new EventTarget();
+  const addEventListener = vi.spyOn(scroll, "addEventListener");
+  const removeEventListener = vi.spyOn(scroll, "removeEventListener");
+  const restore = vi.fn();
+  const value: TrackedView = {
+    kind: "pdf",
+    leaf,
+    file: (leaf.view as unknown as { file: TFile }).file,
+    scrollEl: scroll as unknown as HTMLElement,
+    read: () => position,
+    restore,
+    scrollTop: vi.fn(),
+    markBookmark: vi.fn(),
+    clearMark: vi.fn(),
+  };
+  return {
+    value,
+    scroll: {
+      dispatchEvent: scroll.dispatchEvent.bind(scroll),
+      addEventListener,
+      removeEventListener,
+    },
+    restore,
+    setPosition(next: ReadingPosition) {
+      position = next;
+    },
   };
 }
 
