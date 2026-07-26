@@ -165,6 +165,11 @@ export class WorkspaceCoordinator {
   captureCurrent(immediate: boolean): void {
     const tracker = this.tracker;
     if (!tracker) return;
+    // Closing a leaf can destroy its scroll DOM before active-leaf-change fires.
+    if (!this.isLeafInWorkspace(tracker.leaf)) {
+      if (immediate) this.flushStore();
+      return;
+    }
     const leafPath = this.getLeafPath(tracker.leaf);
     if (leafPath && leafPath !== tracker.file.path) {
       if (immediate) this.flushStore();

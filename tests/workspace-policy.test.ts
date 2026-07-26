@@ -852,6 +852,41 @@ describe("WorkspaceCoordinator", () => {
     expect(store.flush).toHaveBeenCalledTimes(1);
   });
 
+  it("flushes the last PDF position without rereading a destroyed tracker when its leaf closes", () => {
+    const markdownLeaf = createLeaf("note.md");
+    const pdfLeaf = createLeaf("a.pdf");
+    const savedPosition = pdfPositionAt(6, 0, 4045, 0.15);
+    const destroyedPosition = {
+      kind: "pdf",
+      progress: 1,
+      scrollTop: 0,
+      updatedAt: 20,
+      fileMtime: 9,
+    } satisfies ReadingPosition;
+    const pdfTracker = createMutablePdfTracker(pdfLeaf, savedPosition);
+    const markdownTracker = createTracker(markdownLeaf);
+    const app = createApp([markdownLeaf, pdfLeaf]);
+    const store = createStore();
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      (leaf) => leaf === pdfLeaf ? pdfTracker.value : markdownTracker.value,
+    );
+    coordinator.start();
+    coordinator.scheduleAttach(pdfLeaf);
+    pdfTracker.scroll.dispatchEvent(new Event("scroll"));
+    expect(store.savePosition).toHaveBeenLastCalledWith("a.pdf", savedPosition);
+    store.savePosition.mockClear();
+    store.flush.mockClear();
+
+    pdfTracker.setPosition(destroyedPosition);
+    app.removeLeaf(pdfLeaf);
+    app.emitWorkspace("active-leaf-change", markdownLeaf);
+
+    expect(store.savePosition).not.toHaveBeenCalledWith("a.pdf", destroyedPosition);
+    expect(store.flush).toHaveBeenCalledTimes(1);
+  });
+
   it("captures and flushes on switch and blur, and reset keeps the bookmark", async () => {
     const leaf = createLeaf("a.md");
     const tracker = createTracker(leaf);
