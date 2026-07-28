@@ -113,12 +113,29 @@ describe("ReadingStateStore", () => {
       autoResume: false,
       reuseOpenTabs: false,
       completionThreshold: 0.98,
+      debugLogging: true,
     });
     expect(backend.saveData).toHaveBeenCalledWith(expect.objectContaining({
       settings: expect.objectContaining({
         autoResume: false,
         reuseOpenTabs: false,
       }),
+    }));
+  });
+
+  it("updates and persists local debug mode", async () => {
+    const backend = {
+      loadData: vi.fn().mockResolvedValue(null),
+      saveData: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = await ReadingStateStore.load(backend, 1500);
+
+    store.setDebugLogging(false);
+    await store.flush();
+
+    expect(store.getData().settings.debugLogging).toBe(false);
+    expect(backend.saveData).toHaveBeenCalledWith(expect.objectContaining({
+      settings: expect.objectContaining({ debugLogging: false }),
     }));
   });
 

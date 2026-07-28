@@ -49,8 +49,10 @@ interface PendingPdfRestore {
 
 export interface WorkspaceCoordinatorOptions {
   windowTarget?: EventTarget | null;
+  readFile?: (file: TFile) => Promise<string>;
   onTrackerChange?: (tracker: TrackedView | null) => void;
   onTrackerUpdate?: (tracker: TrackedView) => void;
+  onDebug?: (event: string, details: Record<string, unknown>) => void;
 }
 
 export class WorkspaceCoordinator {
@@ -91,20 +93,32 @@ export class WorkspaceCoordinator {
     if (this.started) return;
     this.started = true;
     this.stopped = false;
+    this.debug("coordinator.started", this.workspaceSnapshot());
 
     this.registerWorkspaceEvent(
       this.app.workspace.on("active-leaf-change", (leaf) => {
         if (this.isHandlingSynchronousReuse) return;
         if (leaf && leaf === this.pendingDeepLinkReuse?.reusableLeaf) return;
-        this.scheduleAttach(leaf);
+        this.debug("workspace.active-leaf-change", {
+          leaf: this.describeLeaf(leaf),
+          ...this.workspaceSnapshot(),
+        });
+        this.scheduleAttach(leaf && this.isSupportedLeaf(leaf) ? leaf : undefined);
       }),
     );
     this.registerWorkspaceEvent(
-      this.app.workspace.on("file-open", (file) => this.scheduleAttachForFile(file)),
+      this.app.workspace.on("file-open", (file) => {
+        this.debug("workspace.file-open", {
+          path: file?.path ?? null,
+          ...this.workspaceSnapshot(),
+        });
+        this.scheduleAttachForFile(file);
+      }),
     );
     this.registerWorkspaceEvent(
       this.app.workspace.on("layout-change", () => {
         if (this.isHandlingSynchronousReuse || this.isExpectedReuseWorkspaceEvent()) return;
+        this.debug("workspace.layout-change", this.workspaceSnapshot());
         this.scheduleAttach();
       }),
     );
@@ -122,6 +136,13 @@ export class WorkspaceCoordinator {
     if (this.stopped) return;
     this.invalidateDeepLinkReuse();
     const targetLeaf = leaf ?? this.app.workspace.getMostRecentLeaf();
+    this.debug("schedule.attach", {
+      requestedLeaf: this.describeLeaf(leaf ?? null),
+      targetLeaf: this.describeLeaf(targetLeaf),
+      currentTracker: this.describeTracker(this.tracker),
+      pendingPdfRestore: this.pendingPdfRestore?.path ?? null,
+      ...this.workspaceSnapshot(),
+    });
     const keepPendingPdfRestore = this.shouldKeepPendingPdfRestore(targetLeaf);
     if (this.pendingPdfRestore) {
       this.flushStore();
@@ -203,6 +224,9 @@ export class WorkspaceCoordinator {
 
   async stop(): Promise<void> {
     if (this.stopped) return;
+    this.debug("coordinator.stopping", {
+      currentTracker: this.describeTracker(this.tracker),
+    });
     this.captureCurrent(false);
     this.stopped = true;
     this.started = false;
@@ -215,6 +239,7 @@ export class WorkspaceCoordinator {
     this.windowTarget?.removeEventListener("blur", this.onBlurBound);
     this.windowTarget?.removeEventListener("beforeunload", this.onBeforeUnloadBound);
     await this.store.flush();
+    this.debug("coordinator.stopped");
   }
 
   private tryAttach(
@@ -234,6 +259,12 @@ export class WorkspaceCoordinator {
 
     const tracker = this.createTracker(leaf);
     if (!tracker) {
+      if (attempt === 0 || attempt === ATTACH_RETRIES) {
+        this.debug("tracker.unavailable", {
+          attempt,
+          leaf: this.describeLeaf(leaf),
+        });
+      }
       if (attempt < ATTACH_RETRIES && this.isSupportedLeaf(leaf)) {
         this.retryTimer = setTimeout(() => {
           this.retryTimer = null;
@@ -246,10 +277,125 @@ export class WorkspaceCoordinator {
     }
 
     const path = tracker.file.path;
+    this.debug("tracker.created", {
+      attempt,
+      path,
+      kind: tracker.kind,
+      leaf: this.describeLeaf(leaf),
+    });
     if (this.deletedPaths.has(path)) return;
     const isNewOpen = consumeOpen && this.openedPathByLeaf.get(leaf) !== path;
+    if (
+      isNewOpen
+      && tracker.kind === "markdown"
+      && tracker.contentSnapshot
+      && this.options.readFile
+    ) {
+      void this.attachMarkdownWhenContentReady(leaf, tracker, generation, attempt, consumeOpen);
+      return;
+    }
+    this.finishAttach(tracker, generation, consumeOpen, isNewOpen);
+  }
+
+  private async attachMarkdownWhenContentReady(
+    leaf: WorkspaceLeaf,
+    tracker: TrackedView,
+    generation: number,
+    attempt: number,
+    consumeOpen: boolean,
+  ): Promise<void> {
+    let expectedContent: string;
+    try {
+      expectedContent = await this.options.readFile?.(tracker.file) ?? "";
+    } catch (error) {
+      this.debug("tracker.content-read-failed", {
+        attempt,
+        path: tracker.file.path,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      this.retryAttach(leaf, generation, attempt, consumeOpen);
+      return;
+    }
+
+    if (
+      this.stopped
+      || generation !== this.attachGeneration
+      || this.detachedLeaves.has(leaf)
+      || !this.isLeafInWorkspace(leaf)
+    ) {
+      return;
+    }
+
+    const latest = this.createTracker(leaf);
+    const actualContent = latest?.kind === "markdown"
+      ? latest.contentSnapshot?.()
+      : undefined;
+    if (
+      !latest
+      || latest.kind !== "markdown"
+      || latest.file.path !== tracker.file.path
+      || actualContent !== expectedContent
+    ) {
+      this.debug("tracker.content-not-ready", {
+        attempt,
+        path: tracker.file.path,
+        currentPath: latest?.file.path ?? null,
+        expectedLength: expectedContent.length,
+        actualLength: actualContent?.length ?? null,
+      });
+      this.retryAttach(leaf, generation, attempt, consumeOpen);
+      return;
+    }
+
+    this.debug("tracker.content-ready", {
+      attempt,
+      path: latest.file.path,
+      contentLength: actualContent.length,
+    });
+    this.finishAttach(latest, generation, consumeOpen, true);
+  }
+
+  private retryAttach(
+    leaf: WorkspaceLeaf,
+    generation: number,
+    attempt: number,
+    consumeOpen: boolean,
+  ): void {
+    if (attempt < ATTACH_RETRIES && this.isSupportedLeaf(leaf)) {
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = null;
+        this.tryAttach(leaf, generation, attempt + 1, consumeOpen);
+      }, ATTACH_RETRY_DELAY_MS);
+      return;
+    }
+    this.options.onTrackerChange?.(null);
+  }
+
+  private finishAttach(
+    tracker: TrackedView,
+    generation: number,
+    consumeOpen: boolean,
+    isNewOpen: boolean,
+  ): void {
+    const leaf = tracker.leaf;
+    const path = tracker.file.path;
+    if (
+      this.stopped
+      || generation !== this.attachGeneration
+      || this.detachedLeaves.has(leaf)
+      || !this.isLeafInWorkspace(leaf)
+      || this.getLeafPath(leaf) !== path
+    ) {
+      return;
+    }
     if (isNewOpen) {
       const decision = this.getRestoreDecision(path, this.getOpenContext(leaf));
+      this.debug("restore.decision", {
+        path,
+        kind: tracker.kind,
+        decision: decision.type,
+        savedProgress: decision.type === "restore" ? decision.position.progress : null,
+      });
       if (
         decision.type === "restore"
         && decision.position.kind === "pdf"
@@ -748,6 +894,7 @@ export class WorkspaceCoordinator {
   private detachTracker(): void {
     const tracker = this.tracker;
     if (!tracker) return;
+    this.debug("tracker.detached", this.describeTracker(tracker) ?? {});
     tracker.scrollEl.removeEventListener("scroll", this.onScrollBound);
     tracker.clearMark();
     this.tracker = null;
@@ -757,8 +904,48 @@ export class WorkspaceCoordinator {
   private mountTracker(tracker: TrackedView): void {
     this.tracker = tracker;
     tracker.scrollEl.addEventListener("scroll", this.onScrollBound, { passive: true });
+    this.debug("tracker.mounted", this.describeTracker(tracker) ?? {});
     this.options.onTrackerChange?.(tracker);
     this.options.onTrackerUpdate?.(tracker);
+  }
+
+  private debug(event: string, details: Record<string, unknown> = {}): void {
+    try {
+      this.options.onDebug?.(event, details);
+    } catch (error) {
+      console.error("阅读进度调试事件记录失败", error);
+    }
+  }
+
+  private workspaceSnapshot(): Record<string, unknown> {
+    const rootLeaves: Array<Record<string, unknown>> = [];
+    this.app.workspace.iterateRootLeaves((leaf) => {
+      const description = this.describeLeaf(leaf);
+      if (description) rootLeaves.push(description);
+    });
+    return {
+      mostRecentLeaf: this.describeLeaf(this.app.workspace.getMostRecentLeaf()),
+      rootLeaves,
+    };
+  }
+
+  private describeLeaf(leaf: WorkspaceLeaf | null): Record<string, unknown> | null {
+    if (!leaf) return null;
+    return {
+      type: leaf.view.getViewType(),
+      path: this.getLeafPath(leaf),
+      supported: this.isSupportedLeaf(leaf),
+      inWorkspace: this.isLeafInWorkspace(leaf),
+    };
+  }
+
+  private describeTracker(tracker: TrackedView | null): Record<string, unknown> | null {
+    if (!tracker) return null;
+    return {
+      kind: tracker.kind,
+      path: tracker.file.path,
+      leaf: this.describeLeaf(tracker.leaf),
+    };
   }
 
   private cancelRetry(): void {

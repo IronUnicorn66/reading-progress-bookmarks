@@ -71,7 +71,19 @@ describe("normalizeData", () => {
       autoResume: false,
       reuseOpenTabs: true,
       completionThreshold: 0.98,
+      debugLogging: true,
     });
+  });
+
+  it("preserves an explicitly disabled local debug mode", () => {
+    const result = normalizeData({
+      version: 2,
+      settings: { debugLogging: false },
+      positions: {},
+      bookmarks: {},
+    });
+
+    expect(result.data.settings.debugLogging).toBe(false);
   });
 
   it("loads a higher schema version in read-only mode", () => {

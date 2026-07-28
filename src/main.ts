@@ -1,6 +1,7 @@
-import { Plugin } from "obsidian";
+import { normalizePath, Plugin } from "obsidian";
 
 import type { ReadingAction } from "./action-availability";
+import { LocalDebugLogger } from "./debug-logger";
 import { ReadingProgressSettingTab } from "./settings";
 import { ReadingStateStore } from "./store";
 import { StatusBarController } from "./status-bar";
@@ -14,16 +15,35 @@ export default class ReadingProgressPlugin extends Plugin {
   private store: ReadingStateStore | null = null;
   private coordinator: WorkspaceCoordinator | null = null;
   private statusBar: StatusBarController | null = null;
+  private debugLogger: LocalDebugLogger | null = null;
 
   async onload(): Promise<void> {
     const store = await ReadingStateStore.load(this, STORE_DEBOUNCE_MS);
     this.store = store;
+    const debugLogger = new LocalDebugLogger(
+      this.app.vault.adapter,
+      normalizePath(`${this.app.vault.configDir}/plugins/${this.manifest.id}/debug.log`),
+      store.getData().settings.debugLogging,
+    );
+    this.debugLogger = debugLogger;
+    debugLogger.log("plugin.load", {
+      pluginVersion: this.manifest.version,
+      settings: { ...store.getData().settings },
+      readOnlyStore: store.isReadOnly(),
+    });
     const coordinator = new WorkspaceCoordinator(this.app, store, createTrackedView, {
+      readFile: (file) => this.app.vault.cachedRead(file),
       onTrackerChange: () => this.statusBar?.update(),
       onTrackerUpdate: () => this.statusBar?.update(),
+      onDebug: (event, details) => debugLogger.log(event, details),
     });
     this.coordinator = coordinator;
-    this.statusBar = new StatusBarController(this, store, coordinator);
+    this.statusBar = new StatusBarController(
+      this,
+      store,
+      coordinator,
+      (event, details) => debugLogger.log(event, details),
+    );
 
     this.addCommand({
       id: "set-reading-bookmark",
@@ -46,18 +66,24 @@ export default class ReadingProgressPlugin extends Plugin {
       checkCallback: (checking) => this.runAction(checking, "resetProgress", () => this.statusBar?.resetProgress()),
     });
 
-    this.addSettingTab(new ReadingProgressSettingTab(this.app, this, store));
+    this.addSettingTab(new ReadingProgressSettingTab(this.app, this, store, debugLogger));
     coordinator.start();
-    this.app.workspace.onLayoutReady(() => coordinator.scheduleAttach());
+    this.app.workspace.onLayoutReady(() => {
+      debugLogger.log("workspace.layout-ready");
+      coordinator.scheduleAttach();
+    });
   }
 
   async onunload(): Promise<void> {
     const coordinator = this.coordinator;
     const statusBar = this.statusBar;
     const store = this.store;
+    const debugLogger = this.debugLogger;
     this.coordinator = null;
     this.statusBar = null;
     this.store = null;
+    this.debugLogger = null;
+    debugLogger?.log("plugin.unload");
 
     const failures = await cleanupReadingProgressPlugin({
       stopCoordinator: async () => { await coordinator?.stop(); },
@@ -65,6 +91,8 @@ export default class ReadingProgressPlugin extends Plugin {
       destroyStore: async () => { await store?.destroy(); },
     });
     if (failures.length > 0) console.error("阅读进度插件卸载清理失败", failures);
+    debugLogger?.log("plugin.unload-complete", { failures: failures.length });
+    await debugLogger?.flush();
   }
 
   private runAction(checking: boolean, action: ReadingAction, callback: () => void): boolean {

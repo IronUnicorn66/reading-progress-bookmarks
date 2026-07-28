@@ -58,6 +58,11 @@ export class ReadingStateStore {
     this.scheduleSave();
   }
 
+  setDebugLogging(enabled: boolean): void {
+    this.data.settings.debugLogging = enabled;
+    this.scheduleSave();
+  }
+
   savePosition(path: string, position: ReadingPosition): void {
     recordPosition(this.data, path, position, this.data.settings.completionThreshold);
     this.scheduleSave();

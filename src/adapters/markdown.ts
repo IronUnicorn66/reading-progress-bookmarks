@@ -35,6 +35,7 @@ export function createMarkdownTracker(
   view: MarkdownView,
   file: TFile,
 ): TrackedView | null {
+  if (!isMarkdownViewReady(view)) return null;
   const scrollEl = findMarkdownScroller(view);
   if (!scrollEl) return null;
 
@@ -59,12 +60,32 @@ export function createMarkdownTracker(
     leaf,
     file,
     scrollEl,
+    contentSnapshot: () => getMarkdownViewData(view) ?? "",
     read,
     restore: (position) => restoreMarkdownPosition(view, scrollEl, position),
     scrollTop: () => view.currentMode.applyScroll(0),
     markBookmark: (bookmark) => markMarkdownBookmark(view, scrollEl, bookmark),
     clearMark: () => clearBookmarkMarks(view.containerEl),
   };
+}
+
+function isMarkdownViewReady(view: MarkdownView): boolean {
+  try {
+    const content = getMarkdownViewData(view);
+    if (content === null) return true;
+    const contentLines = content.split("\n").length;
+    return view.editor.lineCount() === contentLines;
+  } catch {
+    return false;
+  }
+}
+
+function getMarkdownViewData(view: MarkdownView): string | null {
+  const getViewData = (view as MarkdownView & {
+    getViewData?: () => string;
+  }).getViewData;
+  if (typeof getViewData !== "function") return null;
+  return getViewData.call(view);
 }
 
 function findMarkdownScroller(view: MarkdownView): HTMLElement | null {

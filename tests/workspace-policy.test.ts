@@ -47,6 +47,40 @@ describe("workspace policy", () => {
 });
 
 describe("WorkspaceCoordinator", () => {
+  it("keeps tracking the most recent document when a sidebar leaf becomes active", () => {
+    const markdownLeaf = createLeaf("a.md");
+    const sidebarLeaf = createLeaf("sidebar", undefined, [], "sidebar", "claudian");
+    const tracker = createTracker(markdownLeaf);
+    const app = createApp([markdownLeaf]);
+    const store = createStore();
+    const onTrackerChange = vi.fn();
+    const onDebug = vi.fn();
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      (leaf) => leaf === markdownLeaf ? tracker.value : null,
+      { onTrackerChange, onDebug },
+    );
+    coordinator.start();
+    coordinator.scheduleAttach(markdownLeaf);
+    app.addSideLeaf(sidebarLeaf);
+
+    app.activateLeaf(sidebarLeaf);
+
+    expect(coordinator.getCurrentTracker()).toBe(tracker.value);
+    expect(onTrackerChange).toHaveBeenLastCalledWith(tracker.value);
+    expect(onDebug).toHaveBeenCalledWith(
+      "workspace.active-leaf-change",
+      expect.objectContaining({
+        leaf: expect.objectContaining({ type: "claudian", path: "sidebar" }),
+      }),
+    );
+    expect(onDebug).toHaveBeenCalledWith(
+      "tracker.mounted",
+      expect.objectContaining({ path: "a.md", kind: "markdown" }),
+    );
+  });
+
   it("restores ordinary opens but protects deep links before mounting listeners", () => {
     const ordinaryLeaf = createLeaf("a.md");
     const deepLeaf = createLeaf("b.md", "#Heading");
@@ -77,6 +111,40 @@ describe("WorkspaceCoordinator", () => {
     expect(store.savePosition).toHaveBeenCalledWith("a.md", ordinary.position);
     expect(store.consumeOpen).toHaveBeenNthCalledWith(2, "b.md", true);
     expect(deep.restore).not.toHaveBeenCalled();
+  });
+
+  it("waits for the editor to show the target file before consuming its restore", async () => {
+    vi.useFakeTimers();
+    const leaf = createLeaf("target.md");
+    const tracker = createTracker(leaf);
+    let visibleContent = "content from the previous file";
+    tracker.value.contentSnapshot = () => visibleContent;
+    const restorePosition = positionAt(0.4);
+    const store = createStore();
+    store.consumeOpen.mockReturnValueOnce({ type: "restore", position: restorePosition });
+    const app = createApp([leaf]);
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => tracker.value,
+      { readFile: async () => "target content" },
+    );
+
+    coordinator.scheduleAttach(leaf);
+    await settlePromises();
+
+    expect(store.consumeOpen).not.toHaveBeenCalled();
+    expect(tracker.restore).not.toHaveBeenCalled();
+    expect(coordinator.getCurrentTracker()).toBeNull();
+
+    visibleContent = "target content";
+    await vi.advanceTimersByTimeAsync(100);
+    await settlePromises();
+
+    expect(store.consumeOpen).toHaveBeenCalledOnce();
+    expect(store.consumeOpen).toHaveBeenCalledWith("target.md", false);
+    expect(tracker.restore).toHaveBeenCalledWith(restorePosition);
+    expect(coordinator.getCurrentTracker()).toBe(tracker.value);
   });
 
   it("delegates bookmark rendering once per update", () => {
@@ -1130,9 +1198,11 @@ function createStore() {
 type EventHandler = (...args: unknown[]) => void;
 
 function createApp(leaves: WorkspaceLeaf[], events: string[] = []) {
+  const sideLeaves: WorkspaceLeaf[] = [];
   const workspaceHandlers = new Map<string, Set<EventHandler>>();
   const vaultHandlers = new Map<string, Set<EventHandler>>();
-  let activeLeaf = leaves.at(-1) ?? null;
+  let mostRecentRootLeaf = leaves.at(-1) ?? null;
+  let activeLeaf = mostRecentRootLeaf;
   const offref = vi.fn((ref: { emitter: Map<string, Set<EventHandler>>; name: string; handler: EventHandler }) => {
     ref.emitter.get(ref.name)?.delete(ref.handler);
   });
@@ -1148,6 +1218,7 @@ function createApp(leaves: WorkspaceLeaf[], events: string[] = []) {
   };
   const setActiveLeaf = vi.fn((leaf: WorkspaceLeaf) => {
     activeLeaf = leaf;
+    if (leaves.includes(leaf)) mostRecentRootLeaf = leaf;
     const index = leaves.indexOf(leaf);
     events.push(`activate:${index === 0 ? "old" : "new"}`);
     for (const handler of workspaceHandlers.get("active-leaf-change") ?? []) handler(leaf);
@@ -1156,9 +1227,12 @@ function createApp(leaves: WorkspaceLeaf[], events: string[] = []) {
     workspace: {
       on: (name: string, handler: EventHandler) => addHandler(workspaceHandlers, name, handler),
       offref,
-      getMostRecentLeaf: () => activeLeaf,
+      getMostRecentLeaf: () => mostRecentRootLeaf,
       iterateRootLeaves: (callback: (leaf: WorkspaceLeaf) => void) => leaves.forEach(callback),
-      iterateAllLeaves: (callback: (leaf: WorkspaceLeaf) => void) => leaves.forEach(callback),
+      iterateAllLeaves: (callback: (leaf: WorkspaceLeaf) => void) => {
+        leaves.forEach(callback);
+        sideLeaves.forEach(callback);
+      },
       setActiveLeaf,
     },
     vault: {
@@ -1173,11 +1247,16 @@ function createApp(leaves: WorkspaceLeaf[], events: string[] = []) {
     addLeaf(leaf: WorkspaceLeaf) {
       leaves.push(leaf);
       activeLeaf = leaf;
+      mostRecentRootLeaf = leaf;
+    },
+    addSideLeaf(leaf: WorkspaceLeaf) {
+      sideLeaves.push(leaf);
     },
     removeLeaf(leaf: WorkspaceLeaf) {
       const index = leaves.indexOf(leaf);
       if (index >= 0) leaves.splice(index, 1);
-      if (activeLeaf === leaf) activeLeaf = leaves.at(-1) ?? null;
+      if (mostRecentRootLeaf === leaf) mostRecentRootLeaf = leaves.at(-1) ?? null;
+      if (activeLeaf === leaf) activeLeaf = mostRecentRootLeaf;
     },
     activateLeaf(leaf: WorkspaceLeaf) {
       setActiveLeaf(leaf);

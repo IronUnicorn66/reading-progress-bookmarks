@@ -4,6 +4,7 @@ export interface PluginSettings {
   autoResume: boolean;
   reuseOpenTabs: boolean;
   completionThreshold: number;
+  debugLogging: boolean;
 }
 
 export interface ReadingPosition {
@@ -48,6 +49,7 @@ export const DEFAULT_DATA: ReadingProgressData = {
     autoResume: true,
     reuseOpenTabs: true,
     completionThreshold: 0.98,
+    debugLogging: true,
   },
   positions: {},
   bookmarks: {},
@@ -149,6 +151,7 @@ function readSettings(value: Record<string, unknown>, version: number): PluginSe
     autoResume,
     reuseOpenTabs: settings.reuseOpenTabs !== false,
     completionThreshold: readThreshold(settings.completionThreshold),
+    debugLogging: settings.debugLogging !== false,
   };
 }
 

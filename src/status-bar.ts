@@ -9,11 +9,13 @@ import { WorkspaceCoordinator } from "./workspace-coordinator";
 export class StatusBarController {
   private readonly statusEl: HTMLElement;
   private readonly onClickBound = (event: MouseEvent): void => this.openMenu(event);
+  private presentationKey = "";
 
   constructor(
     plugin: Plugin,
     private readonly store: ReadingStateStore,
     private readonly coordinator: WorkspaceCoordinator,
+    private readonly onDebug?: (event: string, details: Record<string, unknown>) => void,
   ) {
     this.statusEl = plugin.addStatusBarItem();
     this.statusEl.addClass("reading-progress-status");
@@ -35,6 +37,10 @@ export class StatusBarController {
       this.statusEl.setText("");
       this.statusEl.setAttribute("aria-label", "");
       this.statusEl.addClass("is-hidden");
+      if (this.presentationKey !== "hidden") {
+        this.presentationKey = "hidden";
+        this.onDebug?.("status.hidden", {});
+      }
       return;
     }
 
@@ -44,6 +50,15 @@ export class StatusBarController {
     this.statusEl.setText(text);
     this.statusEl.setAttribute("aria-label", text);
     this.statusEl.removeClass("is-hidden");
+    const presentationKey = `visible:${tracker.file.path}`;
+    if (this.presentationKey !== presentationKey) {
+      this.presentationKey = presentationKey;
+      this.onDebug?.("status.visible", {
+        path: tracker.file.path,
+        kind: tracker.kind,
+        text,
+      });
+    }
   }
 
   openMenu(event: MouseEvent): void {
@@ -83,6 +98,10 @@ export class StatusBarController {
     this.update();
     this.flushStore();
     if (bookmark) new Notice(describeBookmark("已保存书签", bookmark));
+    this.onDebug?.("bookmark.saved", {
+      path: tracker.file.path,
+      kind: bookmark?.kind ?? tracker.kind,
+    });
   }
 
   goToBookmark(): void {
@@ -96,6 +115,7 @@ export class StatusBarController {
     tracker.markBookmark(bookmark);
     this.update();
     new Notice(describeBookmark("已跳转到书签", bookmark));
+    this.onDebug?.("bookmark.opened", { path: tracker.file.path, kind: bookmark.kind });
   }
 
   removeBookmark(): void {
@@ -110,6 +130,7 @@ export class StatusBarController {
     this.update();
     this.flushStore();
     new Notice("已删除当前文件书签");
+    this.onDebug?.("bookmark.removed", { path: tracker.file.path });
   }
 
   resetProgress(): void {
@@ -117,9 +138,12 @@ export class StatusBarController {
     this.coordinator.resetCurrentProgress();
     this.update();
     new Notice("已重置当前文件阅读进度");
+    const tracker = this.coordinator.getCurrentTracker();
+    this.onDebug?.("progress.reset", { path: tracker?.file.path ?? null });
   }
 
   destroy(): void {
+    this.onDebug?.("status.destroyed", {});
     this.statusEl.removeEventListener("click", this.onClickBound);
     this.statusEl.remove();
   }

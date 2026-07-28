@@ -9,6 +9,7 @@ export interface TrackedView {
   leaf: WorkspaceLeaf;
   file: TFile;
   scrollEl: HTMLElement;
+  contentSnapshot?: () => string;
   read(): ReadingPosition;
   restore(position: ReadingPosition): void;
   scrollTop(): void;

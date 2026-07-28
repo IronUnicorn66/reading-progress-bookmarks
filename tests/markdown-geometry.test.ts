@@ -7,6 +7,50 @@ import {
 } from "../src/adapters/markdown-geometry";
 
 describe("Markdown 几何计算", () => {
+  it("waits for the editor document to match the loaded Markdown content", () => {
+    const scrollEl = {
+      scrollTop: 0,
+      clientHeight: 100,
+      scrollHeight: 100,
+      querySelectorAll: () => [],
+    };
+    const view = {
+      containerEl: { querySelector: () => scrollEl },
+      currentMode: { getScroll: () => 0, applyScroll: vi.fn() },
+      editor: { lineCount: () => 1, lastLine: () => 0 },
+      getMode: () => "source" as const,
+      getViewData: () => "one\ntwo\nthree",
+    };
+
+    expect(createMarkdownTracker(
+      {} as never,
+      view as never,
+      { stat: { mtime: 20 } } as never,
+    )).toBeNull();
+  });
+
+  it("accepts a fully loaded one-line Markdown document", () => {
+    const scrollEl = {
+      scrollTop: 0,
+      clientHeight: 100,
+      scrollHeight: 100,
+      querySelectorAll: () => [],
+    };
+    const view = {
+      containerEl: { querySelector: () => scrollEl },
+      currentMode: { getScroll: () => 0, applyScroll: vi.fn() },
+      editor: { lineCount: () => 1, lastLine: () => 0 },
+      getMode: () => "source" as const,
+      getViewData: () => "one line",
+    };
+
+    expect(createMarkdownTracker(
+      {} as never,
+      view as never,
+      { stat: { mtime: 20 } } as never,
+    )).not.toBeNull();
+  });
+
   it("returns the first visible source line", () => {
     expect(findVisibleLine([
       { line: 10, top: -20, bottom: -1 },
