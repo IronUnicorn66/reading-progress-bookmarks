@@ -4,6 +4,7 @@ export interface PluginSettings {
   autoResume: boolean;
   reuseOpenTabs: boolean;
   completionThreshold: number;
+  restartFromTopOnComplete: boolean;
   debugLogging: boolean;
 }
 
@@ -27,7 +28,7 @@ export interface ReadingBookmark extends ReadingPosition {
 }
 
 export interface ReadingProgressData {
-  version: 2;
+  version: 3;
   settings: PluginSettings;
   positions: Record<string, ReadingPosition>;
   bookmarks: Record<string, ReadingBookmark>;
@@ -44,12 +45,13 @@ export type OpenAction =
   | { type: "restore"; position: ReadingPosition };
 
 export const DEFAULT_DATA: ReadingProgressData = {
-  version: 2,
+  version: 3,
   settings: {
     autoResume: true,
-    reuseOpenTabs: true,
+    reuseOpenTabs: false,
     completionThreshold: 0.98,
-    debugLogging: true,
+    restartFromTopOnComplete: true,
+    debugLogging: false,
   },
   positions: {},
   bookmarks: {},
@@ -76,12 +78,12 @@ export function normalizeData(value: unknown): NormalizedData {
   const settings = readSettings(value, version);
   return {
     data: {
-      version: 2,
+      version: 3,
       settings,
       positions: readPositionRecord(value.positions),
       bookmarks: readBookmarkRecord(value.bookmarks),
     },
-    readOnly: version > 2,
+    readOnly: version > 3,
   };
 }
 
@@ -149,9 +151,10 @@ function readSettings(value: Record<string, unknown>, version: number): PluginSe
     : settings.autoResume !== false;
   return {
     autoResume,
-    reuseOpenTabs: settings.reuseOpenTabs !== false,
+    reuseOpenTabs: settings.reuseOpenTabs === true,
     completionThreshold: readThreshold(settings.completionThreshold),
-    debugLogging: settings.debugLogging !== false,
+    restartFromTopOnComplete: settings.restartFromTopOnComplete !== false,
+    debugLogging: settings.debugLogging === true,
   };
 }
 

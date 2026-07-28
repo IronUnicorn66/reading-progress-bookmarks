@@ -52,9 +52,8 @@ export class ReadingStateStore {
     return this.data.bookmarks[path];
   }
 
-  updateSettings(settings: Pick<PluginSettings, "autoResume" | "reuseOpenTabs">): void {
-    this.data.settings.autoResume = settings.autoResume;
-    this.data.settings.reuseOpenTabs = settings.reuseOpenTabs;
+  updateSettings(settings: Partial<PluginSettings>): void {
+    Object.assign(this.data.settings, settings);
     this.scheduleSave();
   }
 
@@ -64,12 +63,26 @@ export class ReadingStateStore {
   }
 
   savePosition(path: string, position: ReadingPosition): void {
-    recordPosition(this.data, path, position, this.data.settings.completionThreshold);
+    recordPosition(
+      this.data,
+      path,
+      position,
+      this.data.settings.restartFromTopOnComplete
+        ? this.data.settings.completionThreshold
+        : Number.POSITIVE_INFINITY,
+    );
     this.scheduleSave();
   }
 
   setBookmark(path: string, position: ReadingPosition): void {
-    recordPosition(this.data, path, position, this.data.settings.completionThreshold);
+    recordPosition(
+      this.data,
+      path,
+      position,
+      this.data.settings.restartFromTopOnComplete
+        ? this.data.settings.completionThreshold
+        : Number.POSITIVE_INFINITY,
+    );
     this.data.bookmarks[path] = { ...position, createdAt: Date.now() };
     this.scheduleSave();
   }

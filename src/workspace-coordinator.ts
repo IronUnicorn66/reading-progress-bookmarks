@@ -51,8 +51,10 @@ export interface WorkspaceCoordinatorOptions {
   windowTarget?: EventTarget | null;
   readFile?: (file: TFile) => Promise<string>;
   onTrackerChange?: (tracker: TrackedView | null) => void;
-  onTrackerUpdate?: (tracker: TrackedView) => void;
+  onTrackerUpdate?: (tracker: TrackedView, position?: ReadingPosition) => void;
   onDebug?: (event: string, details: Record<string, unknown>) => void;
+  requestAnimationFrame?: (callback: () => void) => number;
+  cancelAnimationFrame?: (handle: number) => void;
 }
 
 export class WorkspaceCoordinator {
@@ -73,6 +75,9 @@ export class WorkspaceCoordinator {
   private readonly leafIds = new WeakMap<WorkspaceLeaf, string>();
   private nextLeafId = 1;
   private readonly windowTarget: EventTarget | null;
+  private readonly requestAnimationFrame: ((callback: () => void) => number) | null;
+  private readonly cancelAnimationFrame: ((handle: number) => void) | null;
+  private scrollFrame: number | null = null;
   private readonly onScrollBound = (): void => this.onScroll();
   private readonly onPdfUserScrollIntentBound = (): void => this.onPdfUserScrollIntent();
   private readonly onBlurBound = (): void => this.captureCurrent(true);
@@ -87,6 +92,14 @@ export class WorkspaceCoordinator {
     this.windowTarget = options.windowTarget === undefined
       ? (typeof window === "undefined" ? null : window)
       : options.windowTarget;
+    this.requestAnimationFrame = options.requestAnimationFrame
+      ?? (typeof window === "undefined"
+        ? null
+        : (callback) => window.requestAnimationFrame(callback));
+    this.cancelAnimationFrame = options.cancelAnimationFrame
+      ?? (typeof window === "undefined"
+        ? null
+        : (handle) => window.cancelAnimationFrame(handle));
   }
 
   start(): void {
@@ -183,7 +196,8 @@ export class WorkspaceCoordinator {
     this.tryAttach(targetLeaf, generation, 0, true);
   }
 
-  captureCurrent(immediate: boolean): void {
+  captureCurrent(immediate: boolean, position?: ReadingPosition): void {
+    if (immediate) this.cancelScheduledScroll();
     const tracker = this.tracker;
     if (!tracker) return;
     // Closing a leaf can destroy its scroll DOM before active-leaf-change fires.
@@ -202,7 +216,7 @@ export class WorkspaceCoordinator {
     }
     const path = leafPath ?? tracker.file.path;
     if (this.deletedPaths.has(path) || this.deletedPaths.has(tracker.file.path)) return;
-    this.store.savePosition(path, tracker.read());
+    this.store.savePosition(path, position ?? tracker.read());
     if (immediate) this.flushStore();
   }
 
@@ -626,33 +640,50 @@ export class WorkspaceCoordinator {
   }
 
   private onScroll(): void {
+    if (!this.requestAnimationFrame) {
+      this.processScroll();
+      return;
+    }
+    if (this.scrollFrame !== null) return;
+    this.scrollFrame = this.requestAnimationFrame(() => {
+      this.scrollFrame = null;
+      this.processScroll();
+    });
+  }
+
+  private processScroll(): void {
     const tracker = this.tracker;
     if (!tracker) return;
     const path = this.getLeafPath(tracker.leaf) ?? tracker.file.path;
     if (this.deletedPaths.has(path)) return;
     if (this.matchesPendingPdfRestore(tracker)) {
       const pending = this.pendingPdfRestore;
+      const currentPosition = tracker.read();
       if (pending && !this.isPendingPdfRestoreContextValid(pending)) {
         this.releasePendingPdfRestore(pending);
-        this.captureCurrent(false);
-        this.options.onTrackerUpdate?.(this.tracker ?? tracker);
+        const activeTracker = this.tracker ?? tracker;
+        const activePosition = activeTracker === tracker ? currentPosition : activeTracker.read();
+        this.captureCurrent(false, activePosition);
+        this.options.onTrackerUpdate?.(activeTracker, activePosition);
         return;
       }
-      const currentPosition = tracker.read();
       if (pending && isPdfNativePageJump(currentPosition, pending.position)) {
         this.releasePendingPdfRestore(pending);
-        this.captureCurrent(false);
-        this.options.onTrackerUpdate?.(this.tracker ?? tracker);
+        const activeTracker = this.tracker ?? tracker;
+        const activePosition = activeTracker === tracker ? currentPosition : activeTracker.read();
+        this.captureCurrent(false, activePosition);
+        this.options.onTrackerUpdate?.(activeTracker, activePosition);
         return;
       }
       if (pending && !isPdfRestoreTarget(currentPosition, pending.position)) {
         this.replayPendingPdfRestore(tracker, pending.generation);
       }
-      this.options.onTrackerUpdate?.(tracker);
+      this.options.onTrackerUpdate?.(tracker, currentPosition);
       return;
     }
-    this.captureCurrent(false);
-    this.options.onTrackerUpdate?.(tracker);
+    const currentPosition = tracker.read();
+    this.captureCurrent(false, currentPosition);
+    this.options.onTrackerUpdate?.(tracker, currentPosition);
   }
 
   private onPdfUserScrollIntent(): void {
@@ -892,6 +923,7 @@ export class WorkspaceCoordinator {
   }
 
   private detachTracker(): void {
+    this.cancelScheduledScroll();
     const tracker = this.tracker;
     if (!tracker) return;
     this.debug("tracker.detached", this.describeTracker(tracker) ?? {});
@@ -907,6 +939,12 @@ export class WorkspaceCoordinator {
     this.debug("tracker.mounted", this.describeTracker(tracker) ?? {});
     this.options.onTrackerChange?.(tracker);
     this.options.onTrackerUpdate?.(tracker);
+  }
+
+  private cancelScheduledScroll(): void {
+    if (this.scrollFrame === null) return;
+    this.cancelAnimationFrame?.(this.scrollFrame);
+    this.scrollFrame = null;
   }
 
   private debug(event: string, details: Record<string, unknown> = {}): void {

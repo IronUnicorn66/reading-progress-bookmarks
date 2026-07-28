@@ -169,6 +169,43 @@ describe("WorkspaceCoordinator", () => {
     expect(tracker.markBookmark).toHaveBeenCalledTimes(2);
   });
 
+  it("coalesces scroll events into one animation frame and shares the measured position", () => {
+    const leaf = createLeaf("a.md");
+    const tracker = createTracker(leaf);
+    const app = createApp([leaf]);
+    const store = createStore();
+    const onTrackerUpdate = vi.fn();
+    let scheduled: (() => void) | undefined;
+    const coordinator = new WorkspaceCoordinator(
+      app.value,
+      store.value,
+      () => tracker.value,
+      {
+        onTrackerUpdate,
+        requestAnimationFrame: (callback) => {
+          scheduled = callback;
+          return 1;
+        },
+        cancelAnimationFrame: vi.fn(),
+      },
+    );
+    coordinator.scheduleAttach(leaf);
+    tracker.read.mockClear();
+    store.savePosition.mockClear();
+    onTrackerUpdate.mockClear();
+
+    tracker.scroll.dispatchEvent(new Event("scroll"));
+    tracker.scroll.dispatchEvent(new Event("scroll"));
+    tracker.scroll.dispatchEvent(new Event("scroll"));
+
+    expect(tracker.read).not.toHaveBeenCalled();
+    expect(store.savePosition).not.toHaveBeenCalled();
+    scheduled?.();
+    expect(tracker.read).toHaveBeenCalledOnce();
+    expect(store.savePosition).toHaveBeenCalledOnce();
+    expect(onTrackerUpdate).toHaveBeenCalledWith(tracker.value, tracker.position);
+  });
+
   it("transfers a deep-link target to the reused leaf before detaching the duplicate", async () => {
     const events: string[] = [];
     const oldLeaf = createLeaf("a.md", undefined, events, "old");
@@ -1131,7 +1168,7 @@ function createTracker(leaf: WorkspaceLeaf) {
     leaf,
     file: (leaf.view as unknown as { file: TFile }).file,
     scrollEl: scroll as unknown as HTMLElement,
-    read: () => position,
+    read: vi.fn(() => position),
     restore,
     scrollTop,
     markBookmark,
@@ -1145,6 +1182,7 @@ function createTracker(leaf: WorkspaceLeaf) {
     scrollTop,
     markBookmark,
     clearMark,
+    read: vi.mocked(value.read),
   };
 }
 

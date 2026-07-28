@@ -17,3 +17,7 @@ export function canUseReadingAction(
   if (action === "goToBookmark" || action === "removeBookmark") return hasBookmark;
   return true;
 }
+
+export function shouldOpenStatusMenu(event: Pick<KeyboardEvent, "key">): boolean {
+  return event.key === "Enter" || event.key === " ";
+}

@@ -1,6 +1,7 @@
-import { App, Plugin, PluginSettingTab, Setting } from "obsidian";
+import { App, Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
 
 import { LocalDebugLogger } from "./debug-logger";
+import type { Messages } from "./i18n";
 import { ReadingStateStore } from "./store";
 
 export class ReadingProgressSettingTab extends PluginSettingTab {
@@ -9,6 +10,7 @@ export class ReadingProgressSettingTab extends PluginSettingTab {
     plugin: Plugin,
     private readonly store: ReadingStateStore,
     private readonly debugLogger: LocalDebugLogger,
+    private readonly messages: Messages,
   ) {
     super(app, plugin);
   }
@@ -19,37 +21,59 @@ export class ReadingProgressSettingTab extends PluginSettingTab {
     const disabled = this.store.isReadOnly();
 
     new Setting(this.containerEl)
-      .setName("自动恢复阅读位置")
-      .setDesc("重新打开 Markdown 或 PDF 后回到上次阅读位置。")
+      .setName(this.messages.settingAutoResumeName)
+      .setDesc(this.messages.settingAutoResumeDesc)
       .addToggle((toggle) => toggle
         .setValue(settings.autoResume)
         .setDisabled(disabled)
         .onChange(async (autoResume) => {
-          this.store.updateSettings({ autoResume, reuseOpenTabs: settings.reuseOpenTabs });
+          this.store.updateSettings({ autoResume });
           await this.flushSettings();
         }),
       );
 
     new Setting(this.containerEl)
-      .setName("避免重复打开同一文件")
-      .setDesc("打开已打开的 Markdown 或 PDF 时激活现有标签页。")
+      .setName(this.messages.settingReuseTabsName)
+      .setDesc(this.messages.settingReuseTabsDesc)
       .addToggle((toggle) => toggle
         .setValue(settings.reuseOpenTabs)
         .setDisabled(disabled)
         .onChange(async (reuseOpenTabs) => {
-          this.store.updateSettings({ autoResume: settings.autoResume, reuseOpenTabs });
+          this.store.updateSettings({ reuseOpenTabs });
           await this.flushSettings();
         }),
       );
 
     new Setting(this.containerEl)
-      .setName("完成阈值")
-      .setDesc("固定为 98%，达到后下次打开从顶部开始。")
-      .setDisabled(true);
+      .setName(this.messages.settingRestartName)
+      .setDesc(this.messages.settingRestartDesc)
+      .addToggle((toggle) => toggle
+        .setValue(settings.restartFromTopOnComplete)
+        .setDisabled(disabled)
+        .onChange(async (restartFromTopOnComplete) => {
+          this.store.updateSettings({ restartFromTopOnComplete });
+          await this.flushSettings();
+          this.display();
+        }),
+      );
 
     new Setting(this.containerEl)
-      .setName("本地调试日志")
-      .setDesc(`记录工作区事件、视图类型和文件路径到 ${this.debugLogger.getPath()}。不记录正文、选区或凭据。`)
+      .setName(this.messages.settingThresholdName)
+      .setDesc(this.messages.settingThresholdDesc)
+      .addSlider((slider) => slider
+        .setLimits(50, 100, 1)
+        .setValue(Math.round(settings.completionThreshold * 100))
+        .setDynamicTooltip()
+        .setDisabled(disabled || !settings.restartFromTopOnComplete)
+        .onChange(async (completionThreshold) => {
+          this.store.updateSettings({ completionThreshold: completionThreshold / 100 });
+          await this.flushSettings();
+        }),
+      );
+
+    new Setting(this.containerEl)
+      .setName(this.messages.settingDebugName)
+      .setDesc(this.messages.debugDescription(this.debugLogger.getPath()))
       .addToggle((toggle) => toggle
         .setValue(settings.debugLogging)
         .setDisabled(disabled)
@@ -64,6 +88,26 @@ export class ReadingProgressSettingTab extends PluginSettingTab {
           }
           this.store.setDebugLogging(debugLogging);
           await this.flushSettings();
+        }),
+      );
+
+    new Setting(this.containerEl)
+      .setName(this.messages.settingDeleteLogsName)
+      .setDesc(this.messages.settingDeleteLogsDesc)
+      .addButton((button) => button
+        .setButtonText(this.messages.settingDeleteLogsButton)
+        .setWarning()
+        .onClick(async () => {
+          button.setDisabled(true);
+          try {
+            await this.debugLogger.clear();
+            new Notice(this.messages.noticeDebugLogsDeleted);
+          } catch (error) {
+            console.error("阅读进度调试日志删除失败", error);
+            new Notice(this.messages.noticeDebugLogsDeleteFailed);
+          } finally {
+            button.setDisabled(false);
+          }
         }),
       );
   }

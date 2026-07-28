@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { getMessages } from "../src/i18n";
 import { formatReadingStatus } from "../src/status-format";
 
 describe("formatReadingStatus", () => {
@@ -50,5 +51,17 @@ describe("formatReadingStatus", () => {
       updatedAt: 2,
       fileMtime: 1,
     }, undefined)).toBe("PDF 42% · 12/80 页");
+  });
+
+  it("formats status text in English", () => {
+    expect(formatReadingStatus({
+      kind: "pdf",
+      progress: 0.42,
+      scrollTop: 100,
+      page: 12,
+      totalPages: 80,
+      updatedAt: 2,
+      fileMtime: 1,
+    }, undefined, getMessages("en"))).toBe("PDF 42% · 12/80 pages");
   });
 });

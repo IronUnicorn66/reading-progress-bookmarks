@@ -66,4 +66,16 @@ describe("LocalDebugLogger", () => {
     expect(files.get("debug.log.1")).toContain('"event":"first"');
     expect(files.get("debug.log")).toContain('"event":"second"');
   });
+
+  it("deletes the current log and its rotated backup", async () => {
+    const { backend, files } = createBackend();
+    files.set("debug.log", "current");
+    files.set("debug.log.1", "backup");
+    const logger = new LocalDebugLogger(backend, "debug.log", false);
+
+    await logger.clear();
+
+    expect(files.has("debug.log")).toBe(false);
+    expect(files.has("debug.log.1")).toBe(false);
+  });
 });

@@ -113,7 +113,8 @@ describe("ReadingStateStore", () => {
       autoResume: false,
       reuseOpenTabs: false,
       completionThreshold: 0.98,
-      debugLogging: true,
+      restartFromTopOnComplete: true,
+      debugLogging: false,
     });
     expect(backend.saveData).toHaveBeenCalledWith(expect.objectContaining({
       settings: expect.objectContaining({
@@ -137,6 +138,19 @@ describe("ReadingStateStore", () => {
     expect(backend.saveData).toHaveBeenCalledWith(expect.objectContaining({
       settings: expect.objectContaining({ debugLogging: false }),
     }));
+  });
+
+  it("can disable restart-from-top after reaching the completion threshold", async () => {
+    const backend = {
+      loadData: vi.fn().mockResolvedValue(null),
+      saveData: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = await ReadingStateStore.load(backend, 1500);
+
+    store.updateSettings({ restartFromTopOnComplete: false });
+    store.savePosition("a.md", positionAt(1));
+
+    expect(store.getPosition("a.md")?.restartFromTopOnNextOpen).toBe(false);
   });
 
   it("updates the reading position when saving a bookmark", async () => {

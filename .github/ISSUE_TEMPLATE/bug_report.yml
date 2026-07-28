@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a reproducible problem with reading progress or bookmarks
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: input
+    id: obsidian-version
+    attributes:
+      label: Obsidian version
+    validations:
+      required: true
+  - type: input
+    id: plugin-version
+    attributes:
+      label: Plugin version
+    validations:
+      required: true
+  - type: input
+    id: operating-system
+    attributes:
+      label: Operating system
+    validations:
+      required: true
+  - type: dropdown
+    id: file-type
+    attributes:
+      label: File type
+      options:
+        - Markdown Reading view
+        - Markdown Live Preview
+        - Markdown Source mode
+        - PDF
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Include what you expected and what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Optional debug log excerpt
+      description: Debug logs may contain vault-relative file paths. Review and redact them before sharing.

@@ -1,7 +1,8 @@
-import { normalizePath, Plugin } from "obsidian";
+import { moment, normalizePath, Plugin } from "obsidian";
 
 import type { ReadingAction } from "./action-availability";
 import { LocalDebugLogger } from "./debug-logger";
+import { getMessages } from "./i18n";
 import { ReadingProgressSettingTab } from "./settings";
 import { ReadingStateStore } from "./store";
 import { StatusBarController } from "./status-bar";
@@ -19,6 +20,7 @@ export default class ReadingProgressPlugin extends Plugin {
 
   async onload(): Promise<void> {
     const store = await ReadingStateStore.load(this, STORE_DEBOUNCE_MS);
+    const messages = getMessages(moment.locale());
     this.store = store;
     const debugLogger = new LocalDebugLogger(
       this.app.vault.adapter,
@@ -34,7 +36,7 @@ export default class ReadingProgressPlugin extends Plugin {
     const coordinator = new WorkspaceCoordinator(this.app, store, createTrackedView, {
       readFile: (file) => this.app.vault.cachedRead(file),
       onTrackerChange: () => this.statusBar?.update(),
-      onTrackerUpdate: () => this.statusBar?.update(),
+      onTrackerUpdate: (_tracker, position) => this.statusBar?.update(position),
       onDebug: (event, details) => debugLogger.log(event, details),
     });
     this.coordinator = coordinator;
@@ -42,31 +44,38 @@ export default class ReadingProgressPlugin extends Plugin {
       this,
       store,
       coordinator,
+      messages,
       (event, details) => debugLogger.log(event, details),
     );
 
     this.addCommand({
       id: "set-reading-bookmark",
-      name: "添加或更新当前位置书签",
+      name: messages.commandSetBookmark,
       checkCallback: (checking) => this.runAction(checking, "bookmark", () => this.statusBar?.setBookmark()),
     });
     this.addCommand({
       id: "go-to-reading-bookmark",
-      name: "跳转到当前文件书签",
+      name: messages.commandGoToBookmark,
       checkCallback: (checking) => this.runAction(checking, "goToBookmark", () => this.statusBar?.goToBookmark()),
     });
     this.addCommand({
       id: "remove-reading-bookmark",
-      name: "删除当前文件书签",
+      name: messages.commandRemoveBookmark,
       checkCallback: (checking) => this.runAction(checking, "removeBookmark", () => this.statusBar?.removeBookmark()),
     });
     this.addCommand({
       id: "reset-reading-progress",
-      name: "重置当前文件阅读进度",
+      name: messages.commandResetProgress,
       checkCallback: (checking) => this.runAction(checking, "resetProgress", () => this.statusBar?.resetProgress()),
     });
 
-    this.addSettingTab(new ReadingProgressSettingTab(this.app, this, store, debugLogger));
+    this.addSettingTab(new ReadingProgressSettingTab(
+      this.app,
+      this,
+      store,
+      debugLogger,
+      messages,
+    ));
     coordinator.start();
     this.app.workspace.onLayoutReady(() => {
       debugLogger.log("workspace.layout-ready");
@@ -74,7 +83,11 @@ export default class ReadingProgressPlugin extends Plugin {
     });
   }
 
-  async onunload(): Promise<void> {
+  onunload(): void {
+    void this.performUnload();
+  }
+
+  private async performUnload(): Promise<void> {
     const coordinator = this.coordinator;
     const statusBar = this.statusBar;
     const store = this.store;

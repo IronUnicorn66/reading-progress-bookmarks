@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { canUseReadingAction } from "../src/action-availability";
+import { canUseReadingAction, shouldOpenStatusMenu } from "../src/action-availability";
 
 describe("canUseReadingAction", () => {
   it("disables every action without a tracked view", () => {
@@ -15,5 +15,13 @@ describe("canUseReadingAction", () => {
     expect(canUseReadingAction("goToBookmark", { hasTracker: true, hasBookmark: false })).toBe(false);
     expect(canUseReadingAction("removeBookmark", { hasTracker: true, hasBookmark: false })).toBe(false);
     expect(canUseReadingAction("resetProgress", { hasTracker: true, hasBookmark: false })).toBe(true);
+  });
+});
+
+describe("shouldOpenStatusMenu", () => {
+  it("accepts Enter and Space for keyboard access", () => {
+    expect(shouldOpenStatusMenu({ key: "Enter" })).toBe(true);
+    expect(shouldOpenStatusMenu({ key: " " })).toBe(true);
+    expect(shouldOpenStatusMenu({ key: "Escape" })).toBe(false);
   });
 });

@@ -56,6 +56,15 @@ export class LocalDebugLogger {
     await this.queue;
   }
 
+  async clear(): Promise<void> {
+    this.queue = this.queue.then(async () => {
+      const backupPath = `${this.path}.1`;
+      if (await this.backend.exists(this.path)) await this.backend.remove(this.path);
+      if (await this.backend.exists(backupPath)) await this.backend.remove(backupPath);
+    });
+    await this.queue;
+  }
+
   private async writeLine(line: string): Promise<void> {
     const exists = await this.backend.exists(this.path);
     if (!exists) {

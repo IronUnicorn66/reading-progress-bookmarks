@@ -81,11 +81,10 @@ function isMarkdownViewReady(view: MarkdownView): boolean {
 }
 
 function getMarkdownViewData(view: MarkdownView): string | null {
-  const getViewData = (view as MarkdownView & {
-    getViewData?: () => string;
-  }).getViewData;
-  if (typeof getViewData !== "function") return null;
-  return getViewData.call(view);
+  const compatibleView = view as Partial<Pick<MarkdownView, "getViewData">>;
+  return typeof compatibleView.getViewData === "function"
+    ? compatibleView.getViewData()
+    : null;
 }
 
 function findMarkdownScroller(view: MarkdownView): HTMLElement | null {

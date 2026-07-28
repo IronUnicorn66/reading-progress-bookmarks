@@ -66,24 +66,27 @@ describe("normalizeData", () => {
     });
 
     expect(result.readOnly).toBe(false);
-    expect(result.data.version).toBe(2);
+    expect(result.data.version).toBe(3);
     expect(result.data.settings).toEqual({
       autoResume: false,
-      reuseOpenTabs: true,
+      reuseOpenTabs: false,
       completionThreshold: 0.98,
-      debugLogging: true,
+      restartFromTopOnComplete: true,
+      debugLogging: false,
     });
   });
 
-  it("preserves an explicitly disabled local debug mode", () => {
+  it("enables privacy-sensitive options only when explicitly stored", () => {
     const result = normalizeData({
       version: 2,
-      settings: { debugLogging: false },
+      settings: { debugLogging: true, reuseOpenTabs: true },
       positions: {},
       bookmarks: {},
     });
 
-    expect(result.data.settings.debugLogging).toBe(false);
+    expect(result.data.settings.debugLogging).toBe(true);
+    expect(result.data.settings.reuseOpenTabs).toBe(true);
+    expect(result.data.settings.restartFromTopOnComplete).toBe(true);
   });
 
   it("loads a higher schema version in read-only mode", () => {
