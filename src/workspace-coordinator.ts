@@ -8,6 +8,11 @@ import type {
 
 import type { ReadingPosition } from "./model";
 import type { ReadingStateStore } from "./store";
+import {
+  clearPluginTimeout,
+  type PluginTimerHandle,
+  setPluginTimeout,
+} from "./timers";
 import type { TrackedView } from "./tracker";
 import {
   detectDeepLink,
@@ -42,8 +47,8 @@ interface PendingPdfRestore {
   position: ReadingPosition;
   deadlineAt: number;
   applyCount: number;
-  timer: ReturnType<typeof setTimeout> | null;
-  deadlineTimer: ReturnType<typeof setTimeout> | null;
+  timer: PluginTimerHandle | null;
+  deadlineTimer: PluginTimerHandle | null;
   intentTarget: EventTarget | null;
 }
 
@@ -60,7 +65,7 @@ export interface WorkspaceCoordinatorOptions {
 export class WorkspaceCoordinator {
   private tracker: TrackedView | null = null;
   private attachGeneration = 0;
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryTimer: PluginTimerHandle | null = null;
   private isHandlingSynchronousReuse = false;
   private reuseOperationToken = 0;
   private pendingDeepLinkReuse: PendingDeepLinkReuse | null = null;
@@ -93,11 +98,11 @@ export class WorkspaceCoordinator {
       ? (typeof window === "undefined" ? null : window)
       : options.windowTarget;
     this.requestAnimationFrame = options.requestAnimationFrame
-      ?? (typeof window === "undefined"
+      ?? (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function"
         ? null
         : (callback) => window.requestAnimationFrame(callback));
     this.cancelAnimationFrame = options.cancelAnimationFrame
-      ?? (typeof window === "undefined"
+      ?? (typeof window === "undefined" || typeof window.cancelAnimationFrame !== "function"
         ? null
         : (handle) => window.cancelAnimationFrame(handle));
   }
@@ -280,7 +285,7 @@ export class WorkspaceCoordinator {
         });
       }
       if (attempt < ATTACH_RETRIES && this.isSupportedLeaf(leaf)) {
-        this.retryTimer = setTimeout(() => {
+        this.retryTimer = setPluginTimeout(() => {
           this.retryTimer = null;
           this.tryAttach(leaf, generation, attempt + 1, consumeOpen);
         }, ATTACH_RETRY_DELAY_MS);
@@ -376,7 +381,7 @@ export class WorkspaceCoordinator {
     consumeOpen: boolean,
   ): void {
     if (attempt < ATTACH_RETRIES && this.isSupportedLeaf(leaf)) {
-      this.retryTimer = setTimeout(() => {
+      this.retryTimer = setPluginTimeout(() => {
         this.retryTimer = null;
         this.tryAttach(leaf, generation, attempt + 1, consumeOpen);
       }, ATTACH_RETRY_DELAY_MS);
@@ -724,7 +729,7 @@ export class WorkspaceCoordinator {
     };
     this.pendingPdfRestore = pending;
     this.refreshPendingPdfIntentTarget(pending, tracker.scrollEl);
-    pending.deadlineTimer = setTimeout(() => {
+    pending.deadlineTimer = setPluginTimeout(() => {
       if (this.pendingPdfRestore?.token === token) this.releasePendingPdfRestore(pending);
     }, PDF_RESTORE_DEADLINE_MS);
   }
@@ -755,7 +760,7 @@ export class WorkspaceCoordinator {
     pending: PendingPdfRestore,
     requestedDelay = PDF_RESTORE_STABLE_MS,
   ): void {
-    if (pending.timer !== null) clearTimeout(pending.timer);
+    if (pending.timer !== null) clearPluginTimeout(pending.timer);
     const remaining = pending.deadlineAt - Date.now();
     if (remaining <= 0) {
       this.releasePendingPdfRestore(pending);
@@ -763,7 +768,7 @@ export class WorkspaceCoordinator {
     }
     const token = pending.token;
     const generation = pending.generation;
-    pending.timer = setTimeout(() => {
+    pending.timer = setPluginTimeout(() => {
       if (this.pendingPdfRestore?.token !== token) return;
       pending.timer = null;
       if (pending.generation !== generation) {
@@ -906,8 +911,8 @@ export class WorkspaceCoordinator {
     this.pdfRestoreToken += 1;
     this.pendingPdfRestore = null;
     if (!pending) return;
-    if (pending.timer !== null) clearTimeout(pending.timer);
-    if (pending.deadlineTimer !== null) clearTimeout(pending.deadlineTimer);
+    if (pending.timer !== null) clearPluginTimeout(pending.timer);
+    if (pending.deadlineTimer !== null) clearPluginTimeout(pending.deadlineTimer);
     if (pending.intentTarget) {
       for (const eventName of PDF_USER_SCROLL_EVENTS) {
         pending.intentTarget.removeEventListener(eventName, this.onPdfUserScrollIntentBound);
@@ -988,7 +993,7 @@ export class WorkspaceCoordinator {
 
   private cancelRetry(): void {
     if (this.retryTimer === null) return;
-    clearTimeout(this.retryTimer);
+    clearPluginTimeout(this.retryTimer);
     this.retryTimer = null;
   }
 

@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-面向 Obsidian 桌面端的阅读进度插件。它记录长篇 Markdown 与 PDF 的阅读位置，并为每个文件提供一个快速书签。当前为公开测试版，已在 macOS Obsidian 1.12.7 验证。
+面向 Obsidian 桌面端的阅读进度插件。它记录长篇 Markdown 与 PDF 的阅读位置，并为每个文件提供一个快速书签。1.0.0 版本已在 macOS Obsidian 1.12.7 验证。
 
 插件只写入自身的 `data.json`，不修改 Markdown 正文、frontmatter 或 PDF 文件。
 

@@ -1,7 +1,7 @@
 {
   "id": "reading-progress-bookmarks",
   "name": "Reading Progress and Bookmarks",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "minAppVersion": "1.12.7",
   "description": "Tracks reading progress and bookmarks for Markdown and PDF files.",
   "author": "IronUnicorn66",

@@ -18,8 +18,8 @@
   padding-left: calc(var(--size-4-4) - 3px);
 }
 
-.reading-bookmark-gutter {
-  color: var(--color-yellow) !important;
+.cm-lineNumbers .cm-gutterElement.reading-bookmark-gutter {
+  color: var(--color-yellow);
   font-weight: var(--font-semibold);
 }
 

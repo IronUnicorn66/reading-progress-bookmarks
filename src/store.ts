@@ -12,6 +12,11 @@ import {
   removePath,
   resetPosition as resetStoredPosition,
 } from "./model";
+import {
+  clearPluginTimeout,
+  type PluginTimerHandle,
+  setPluginTimeout,
+} from "./timers";
 
 export interface DataBackend {
   loadData(): Promise<unknown>;
@@ -19,7 +24,7 @@ export interface DataBackend {
 }
 
 export class ReadingStateStore {
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private timer: PluginTimerHandle | null = null;
   private inFlightSave: Promise<void> | null = null;
   private dirty = false;
   private changeVersion = 0;
@@ -156,7 +161,7 @@ export class ReadingStateStore {
     if (this.readOnly) return;
 
     this.cancelTimer();
-    this.timer = setTimeout(() => {
+    this.timer = setPluginTimeout(() => {
       this.timer = null;
       void this.flush().catch(() => undefined);
     }, this.debounceMs);
@@ -164,7 +169,7 @@ export class ReadingStateStore {
 
   private cancelTimer(): void {
     if (this.timer === null) return;
-    clearTimeout(this.timer);
+    clearPluginTimeout(this.timer);
     this.timer = null;
   }
 }

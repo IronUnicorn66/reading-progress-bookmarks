@@ -1,6 +1,6 @@
 {
   "name": "reading-progress-bookmarks",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Track Markdown and PDF reading progress and bookmarks in Obsidian.",
   "author": "IronUnicorn66",
   "license": "MIT",
@@ -32,7 +32,6 @@
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "@types/node": "^22.15.17",
-    "builtin-modules": "^5.0.0",
     "esbuild": "^0.28.1",
     "eslint": "^9.39.5",
     "eslint-plugin-obsidianmd": "^0.4.1",

@@ -200,11 +200,13 @@ function findPreviewBlock(
 
 function currentPreviewSections(view: MarkdownView): Array<{ line: number; element: HTMLElement }> {
   const sections = (view.currentMode as unknown as PreviewModeLike).renderer?.sections ?? [];
-  return sections.flatMap((section) => {
+  const positionedSections: Array<{ line: number; element: HTMLElement }> = [];
+  for (const section of sections) {
     const line = section.start?.line;
-    if (!Number.isFinite(line) || !section.el) return [];
-    return [{ line: line as number, element: section.el }];
-  });
+    if (!Number.isFinite(line) || !section.el) continue;
+    positionedSections.push({ line: line as number, element: section.el });
+  }
+  return positionedSections;
 }
 
 function currentPreviewBlocks(scrollEl: HTMLElement): HTMLElement[] {

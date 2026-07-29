@@ -4,7 +4,7 @@
 
 An Obsidian desktop plugin that remembers reading positions and keeps one quick bookmark per Markdown or PDF file.
 
-> Public beta. Markdown and PDF behavior has been verified on Obsidian 1.12.7 for macOS. Windows and Linux testing is still welcome.
+Version 1.0.0 has been verified with Markdown and PDF files on Obsidian 1.12.7 for macOS. Windows and Linux testing is still welcome.
 
 ## Features
 

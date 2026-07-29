@@ -13,6 +13,7 @@ export default defineConfig(
     "tsconfig.json",
     "version-bump.mjs",
     "versions.json",
+    "vitest.config.ts",
   ]),
   {
     languageOptions: {
@@ -30,14 +31,22 @@ export default defineConfig(
   },
   ...obsidianmd.configs.recommended,
   {
-    files: ["src/settings.ts"],
+    files: ["src/**/*.ts"],
     rules: {
-      "@typescript-eslint/no-deprecated": "off",
-      "obsidianmd/settings-tab/prefer-setting-definitions": "off",
+      "@typescript-eslint/no-unsafe-assignment": "error",
+      "@typescript-eslint/no-unsafe-call": "error",
+      "@typescript-eslint/no-unsafe-member-access": "error",
+      "@typescript-eslint/no-unsafe-return": "error",
     },
   },
   {
-    files: ["src/store.ts", "src/workspace-coordinator.ts"],
+    files: ["src/settings.ts"],
+    rules: {
+      "@typescript-eslint/no-deprecated": "off",
+    },
+  },
+  {
+    files: ["tests/setup.ts"],
     rules: {
       "obsidianmd/prefer-window-timers": "off",
     },
