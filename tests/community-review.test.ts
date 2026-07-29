@@ -36,7 +36,7 @@ describe("community review release guard", () => {
     expect(read("styles.css")).not.toContain("!important");
   });
 
-  it("keeps all release version metadata at 1.0.0", () => {
+  it("keeps release version metadata aligned", () => {
     const packageJson = JSON.parse(read("package.json")) as { version: string };
     const manifest = JSON.parse(read("manifest.json")) as {
       version: string;
@@ -44,8 +44,25 @@ describe("community review release guard", () => {
     };
     const versions = JSON.parse(read("versions.json")) as Record<string, string>;
 
-    expect(packageJson.version).toBe("1.0.0");
-    expect(manifest.version).toBe("1.0.0");
-    expect(versions["1.0.0"]).toBe(manifest.minAppVersion);
+    expect(packageJson.version).toBe(manifest.version);
+    expect(versions[manifest.version]).toBe(manifest.minAppVersion);
+  });
+
+  it("uses absolute language links and leads with usage instructions", () => {
+    const english = read("README.md");
+    const chinese = read("README.zh-CN.md");
+
+    expect(english).toContain(
+      "https://github.com/IronUnicorn66/reading-progress-bookmarks/blob/main/README.zh-CN.md",
+    );
+    expect(chinese).toContain(
+      "https://github.com/IronUnicorn66/reading-progress-bookmarks/blob/main/README.md",
+    );
+    expect(english.indexOf("## Quick start")).toBeLessThan(
+      english.indexOf("## Compatibility"),
+    );
+    expect(chinese.indexOf("## 快速开始")).toBeLessThan(
+      chinese.indexOf("## 兼容性"),
+    );
   });
 });
