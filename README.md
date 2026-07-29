@@ -20,11 +20,15 @@ For PDF files, it shows progress and pages:
 
 `PDF 57% · 20/34 pages · Bookmark 18`
 
+![Reading progress in the status bar](https://raw.githubusercontent.com/IronUnicorn66/reading-progress-bookmarks/main/media/reading-progress.png)
+
 ## Everyday use
 
 ### Resume reading
 
 The plugin records the current position while you scroll. Ordinary file opens resume from that position. Heading links, block links, and PDF `#page=` links keep priority over saved progress.
+
+![Reopen a note and resume from the saved position](https://raw.githubusercontent.com/IronUnicorn66/reading-progress-bookmarks/main/media/restore-progress.gif)
 
 After you reach the completion threshold, the next ordinary open can start from the top once. You can disable this behavior or change the threshold in settings.
 
@@ -38,6 +42,8 @@ Each file has one quick bookmark. Click the status bar item or use the command p
 - Reset reading progress without deleting the bookmark.
 
 The bookmarked Markdown paragraph or PDF page is highlighted.
+
+![Bookmark commands in the command palette](https://raw.githubusercontent.com/IronUnicorn66/reading-progress-bookmarks/main/media/commands.png)
 
 ## Settings
 

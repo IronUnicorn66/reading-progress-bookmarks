@@ -20,11 +20,15 @@ PDF 状态栏示例：
 
 `PDF 57% · 20/34 页 · 书签 18 页`
 
+![状态栏中的阅读进度](https://raw.githubusercontent.com/IronUnicorn66/reading-progress-bookmarks/main/media/reading-progress.png)
+
 ## 日常使用
 
 ### 继续上次阅读
 
 插件在滚动时记录当前位置，普通打开文件时自动恢复。标题链接、块引用链接和 PDF `#page=` 页码链接优先，不会被历史进度覆盖。
+
+![重新打开笔记并恢复到上次位置](https://raw.githubusercontent.com/IronUnicorn66/reading-progress-bookmarks/main/media/restore-progress.gif)
 
 阅读达到完成阈值后，下一次普通打开可以从顶部开始一次。这个行为可以关闭，阈值也可以调整。
 
@@ -38,6 +42,8 @@ PDF 状态栏示例：
 - 重置阅读进度，同时保留书签。
 
 插件会标记书签所在的 Markdown 段落或 PDF 页面。
+
+![命令面板中的书签命令](https://raw.githubusercontent.com/IronUnicorn66/reading-progress-bookmarks/main/media/commands.png)
 
 ## 设置
 

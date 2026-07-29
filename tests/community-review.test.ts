@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -64,5 +64,18 @@ describe("community review release guard", () => {
     expect(chinese.indexOf("## 快速开始")).toBeLessThan(
       chinese.indexOf("## 兼容性"),
     );
+  });
+
+  it("publishes the usage media referenced by both readmes", () => {
+    const english = read("README.md");
+    const chinese = read("README.zh-CN.md");
+    const media = ["reading-progress.png", "restore-progress.gif", "commands.png"];
+
+    for (const file of media) {
+      const url = `https://raw.githubusercontent.com/IronUnicorn66/reading-progress-bookmarks/main/media/${file}`;
+      expect(existsSync(resolve(root, "media", file))).toBe(true);
+      expect(english).toContain(url);
+      expect(chinese).toContain(url);
+    }
   });
 });
