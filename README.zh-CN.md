@@ -1,6 +1,6 @@
 # Reading Progress and Bookmarks
 
-[English](README.md)
+[English](https://github.com/IronUnicorn66/reading-progress-bookmarks/blob/main/README.md)
 
 面向 Obsidian 桌面端的阅读进度插件。它记录长篇 Markdown 与 PDF 的阅读位置，并为每个文件提供一个快速书签。1.0.0 版本已在 macOS Obsidian 1.12.7 验证。
 
@@ -88,6 +88,8 @@ npm run build
 
 ## 手动安装
 
+插件已进入 Obsidian 社区插件目录，可在“设置 → 社区插件 → 浏览”中搜索 `Reading Progress and Bookmarks` 安装。
+
 1. 在目标 Vault 中创建 `.obsidian/plugins/reading-progress-bookmarks/`。
 2. 复制以下三个运行文件：
    - `main.js`
@@ -95,8 +97,6 @@ npm run build
    - `styles.css`
 3. 重新加载 Obsidian。
 4. 打开“设置 → 社区插件”，启用 `Reading Progress and Bookmarks`。
-
-此插件尚未进入 Obsidian 社区插件目录，当前通过 GitHub Release 手动安装。
 
 ## 手动更新
 
@@ -118,4 +118,4 @@ npm run build
 
 ## 上游参考
 
-社区插件调研与许可证记录见 [UPSTREAM.md](UPSTREAM.md)。当前实现只参考设计思路，没有复制上游代码。
+社区插件调研与许可证记录见 [UPSTREAM.md](https://github.com/IronUnicorn66/reading-progress-bookmarks/blob/main/UPSTREAM.md)。当前实现只参考设计思路，没有复制上游代码。

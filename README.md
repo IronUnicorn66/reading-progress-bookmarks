@@ -1,6 +1,6 @@
 # Reading Progress and Bookmarks
 
-[简体中文](README.zh-CN.md)
+[简体中文](https://github.com/IronUnicorn66/reading-progress-bookmarks/blob/main/README.zh-CN.md)
 
 An Obsidian desktop plugin that remembers reading positions and keeps one quick bookmark per Markdown or PDF file.
 
@@ -58,14 +58,14 @@ Use **Settings → Reading Progress and Bookmarks → Delete debug logs** to rem
 
 ## Installation
 
+Install **Reading Progress and Bookmarks** from **Settings → Community plugins → Browse** in Obsidian.
+
 ### Manual installation
 
-1. Download `main.js`, `manifest.json`, and `styles.css` from a release.
+1. Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/IronUnicorn66/reading-progress-bookmarks/releases/latest).
 2. Create `<Vault>/.obsidian/plugins/reading-progress-bookmarks/`.
 3. Copy the three files into that directory.
 4. Reload Obsidian and enable **Reading Progress and Bookmarks** under **Settings → Community plugins**.
-
-The plugin has not yet been accepted into the Obsidian community plugin directory.
 
 ## Development
 
@@ -97,4 +97,4 @@ Open a GitHub issue with the Obsidian version, operating system, file type, view
 
 ## License
 
-[MIT](LICENSE). Third-party projects consulted during independent development are listed in [UPSTREAM.md](UPSTREAM.md).
+[MIT](https://github.com/IronUnicorn66/reading-progress-bookmarks/blob/main/LICENSE). Third-party projects consulted during independent development are listed in [UPSTREAM.md](https://github.com/IronUnicorn66/reading-progress-bookmarks/blob/main/UPSTREAM.md).
